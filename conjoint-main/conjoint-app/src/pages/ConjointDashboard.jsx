@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import DashboardLayout from "../components/dashboard/DashboardLayout";
@@ -11,6 +11,7 @@ import AttributeLevelsComparison from "../components/dashboard/AttributeLevelsCo
 import PreferenceInsights from "../components/dashboard/PreferenceInsights";
 import PlotNavigation from "../components/dashboard/PlotNavigation";
 import EmptyState from "../components/dashboard/EmptyState";
+import PersonaSimulationPanel from "../components/PersonaSimulationPanel";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
 
@@ -25,7 +26,7 @@ const COMPARISON_SECTIONS = [
   { id: "product", label: "Product priorities", description: "Consolidated top & bottom three" },
   { id: "levels", label: "Level comparison", description: "Compare utilities across personas" },
   { id: "parallel", label: "Parallel coordinates", description: "Compare persona patterns" },
-  { id: "ranks", label: "Attribute rank comparison", description: "Persona ranks for each attribute" },
+  { id: "ranks", label: "Persona rank comparison", description: "Who ranks highest for each attribute" },
 ];
 
 function getDefaultPersonaSelection(dataset, mode) {
@@ -73,39 +74,42 @@ async function getEstimate(surveyId, params) {
   }
 }
 
-async function loadDashboardDataset(surveySummary) {
-  const [surveyResponse, personasResponse] = await Promise.all([
+async function loadDashboardDataset(surveySummary, configuredModels) {
+  const [surveyResponse, personasResponse, runsResponse] = await Promise.all([
     axios.get(`${API_URL}/conjoint-surveys/${surveySummary.id}`),
-    axios.get(`${API_URL}/conjoint-surveys/${surveySummary.id}/personas`)
+    axios.get(`${API_URL}/conjoint-surveys/${surveySummary.id}/personas`),
+    axios.get(`${API_URL}/conjoint-surveys/${surveySummary.id}/persona-runs`)
   ]);
-
   const survey = surveyResponse.data;
-  const simulatedPersonas = await Promise.all(personasResponse.data.map(async (persona) => {
-    const [syntheticAnalysis, llmAnalysis] = await Promise.all([
-      getEstimate(survey.id, { source: "synthetic", persona_id: persona.id }),
-      getEstimate(survey.id, { source: "llm", persona_id: persona.id })
-    ]);
-    const analysis = llmAnalysis || syntheticAnalysis;
-    if (!analysis) return null;
-    return toDashboardPersona(
-      `persona-${persona.id}`,
-      persona.name,
-      `${analysis.respondents} runs`,
-      survey,
-      analysis
-    );
+  const runs = runsResponse.data;
+  const options = new Map(configuredModels.map((model) => [model.id, { id: model.id, label: model.label }]));
+  runs.forEach((run) => {
+    if (!options.has(run.model_id)) options.set(run.model_id, { id: run.model_id, label: run.model_label });
+  });
+  options.set("synthetic", { id: "synthetic", label: "Synthetic test data" });
+  const personasByModel = {};
+  await Promise.all([...options.values()].map(async (option) => {
+    const eligiblePersonas = option.id === "synthetic" ? personasResponse.data : personasResponse.data.filter((persona) => runs.some((run) => run.persona_id === persona.id && run.model_id === option.id));
+    const groups = await Promise.all(eligiblePersonas.map(async (persona) => {
+      const analysis = await getEstimate(survey.id, option.id === "synthetic"
+        ? { source: "synthetic", persona_id: persona.id }
+        : { source: "llm", persona_id: persona.id, model_id: option.id });
+      if (!analysis) return null;
+      return toDashboardPersona(`persona-${persona.id}`, persona.name,
+        `${analysis.respondents} runs / ${option.label}`, survey, analysis);
+    }));
+    personasByModel[option.id] = groups.filter(Boolean);
   }));
-  const personas = simulatedPersonas.filter(Boolean);
-
+  const defaultModelId = [...options.keys()].find((id) => id !== "synthetic" && personasByModel[id]?.length)
+    || (personasByModel.synthetic?.length ? "synthetic" : configuredModels.find((model) => model.configured)?.id)
+    || [...options.keys()][0];
   return {
-    id: `survey-${survey.id}`,
-    surveyId: survey.id,
-    name: survey.title,
-    description: `${survey.attributes.length} attributes \u00b7 ${personas.length} response group${personas.length === 1 ? "" : "s"}`,
+    id: `survey-${survey.id}`, surveyId: survey.id, name: survey.title,
+    description: `${survey.attributes.length} attributes / ${personasResponse.data.length} personas`,
     attributes: survey.attributes.map((attribute) => ({ id: String(attribute.id), name: attribute.name, levels: attribute.levels })),
-    priceFormula: survey.price_formula,
-    priceFormulaDisabledReason: survey.price_formula_disabled_reason,
-    personas
+    priceFormula: survey.price_formula, priceFormulaDisabledReason: survey.price_formula_disabled_reason,
+    personas: personasByModel[defaultModelId] || [], personasByModel, defaultModelId,
+    modelOptions: [...options.values()], personaDefinitions: personasResponse.data, runs,
   };
 }
 
@@ -114,7 +118,12 @@ function ConjointDashboard() {
   const [searchParams] = useSearchParams();
   const requestedSurveyId = searchParams.get("surveyId");
   const [datasets, setDatasets] = useState([]);
+  const [configuredModels, setConfiguredModels] = useState([]);
+  const [selectedModelId, setSelectedModelId] = useState("");
+  const [selectedRunId, setSelectedRunId] = useState("");
+  const [runResult, setRunResult] = useState(null);
   const [selectedDatasetId, setSelectedDatasetId] = useState("");
+  const selectedDatasetIdRef = useRef("");
   const [mode, setMode] = useState("single");
   const [chartView, setChartView] = useState("chart");
   const [selectedPersonaIds, setSelectedPersonaIds] = useState(
@@ -136,14 +145,21 @@ function ConjointDashboard() {
   const [personaTestMessage, setPersonaTestMessage] = useState("");
 
   useEffect(() => {
+    selectedDatasetIdRef.current = selectedDatasetId;
+  }, [selectedDatasetId]);
+
+  useEffect(() => {
     let isMounted = true;
     const loadDatasets = async () => {
       try {
         setIsLoading(true);
         setLoadError("");
-        const response = await axios.get(`${API_URL}/conjoint-surveys`);
-        const loadedDatasets = await Promise.all(response.data.map(loadDashboardDataset));
+        const [response, modelsResponse] = await Promise.all([
+          axios.get(`${API_URL}/conjoint-surveys`), axios.get(`${API_URL}/llm-models`)
+        ]);
+        const loadedDatasets = await Promise.all(response.data.map((survey) => loadDashboardDataset(survey, modelsResponse.data)));
         if (!isMounted) return;
+        setConfiguredModels(modelsResponse.data);
         setDatasets(loadedDatasets);
         const requestedDataset = loadedDatasets.find((dataset) => String(dataset.surveyId) === requestedSurveyId);
         const initialDataset = requestedDataset || loadedDatasets[0];
@@ -160,17 +176,23 @@ function ConjointDashboard() {
     return () => { isMounted = false; };
   }, [requestedSurveyId]);
 
-  const selectedDataset = useMemo(
+  const baseDataset = useMemo(
     () => datasets.find((dataset) => dataset.id === selectedDatasetId) ?? datasets[0] ?? null,
     [datasets, selectedDatasetId]
   );
+
+  const activeModelId = baseDataset?.modelOptions.some((model) => model.id === selectedModelId)
+    ? selectedModelId : baseDataset?.defaultModelId;
+  const selectedDataset = useMemo(() => baseDataset ? {
+    ...baseDataset, personas: baseDataset.personasByModel[activeModelId] || [],
+  } : null, [baseDataset, activeModelId]);
 
   useEffect(() => {
     setPriceComponents(selectedDataset?.priceFormula?.components || []);
     setPriceSettingsError("");
     setPriceSettingsSaved(false);
     setPriceSettingsOpen(false);
-  }, [selectedDataset?.id]);
+  }, [selectedDataset?.id, selectedDataset?.priceFormula?.components]);
 
   useEffect(() => {
     if (!priceSettingsOpen) return undefined;
@@ -190,7 +212,31 @@ function ConjointDashboard() {
     return selectedDataset.personas.filter((persona) => selectedIdSet.has(persona.id));
   }, [selectedDataset, selectedPersonaIds]);
 
-  const activePersona = selectedPersonas[0] ?? selectedDataset?.personas?.[0];
+  const pooledPersona = selectedPersonas[0] ?? selectedDataset?.personas?.[0];
+  const availableRuns = (baseDataset?.runs || []).filter((run) =>
+    run.model_id === activeModelId && String(run.persona_id) === pooledPersona?.sourcePersonaId
+  );
+  const activeRun = mode === "single" ? availableRuns.find((run) => String(run.id) === selectedRunId) : null;
+  const runKey = activeRun ? `${baseDataset.id}:${activeModelId}:${activeRun.id}` : "";
+  const runLoading = Boolean(runKey && runResult?.key !== runKey);
+  const runError = runKey && runResult?.key === runKey ? runResult.error : "";
+  const activePersona = activeRun ? (runResult?.key === runKey ? runResult.persona : null) : pooledPersona;
+
+  useEffect(() => {
+    if (!activeRun || !baseDataset || !pooledPersona) return undefined;
+    let active = true;
+    getEstimate(baseDataset.surveyId, {
+      source: "llm", model_id: activeModelId, persona_id: activeRun.persona_id, run_id: activeRun.id,
+    }).then((analysis) => {
+      if (!active) return;
+      setRunResult({ key: runKey, persona: analysis ? toDashboardPersona(
+        pooledPersona.id, pooledPersona.name, `Run #${activeRun.id} / ${analysis.tasks_analyzed} tasks`, baseDataset, analysis
+      ) : null, error: analysis ? "" : "No responses are available for this run." });
+    }).catch(() => {
+      if (active) setRunResult({ key: runKey, persona: null, error: "Unable to load this run. Select it again to retry, or choose combined results." });
+    });
+    return () => { active = false; };
+  }, [activeRun, baseDataset, pooledPersona, activeModelId, runKey]);
   const attributeOptions = selectedDataset?.personas?.[0]?.attributes ?? selectedDataset?.attributes ?? [];
   const sections = mode === "single" ? SINGLE_SECTIONS : COMPARISON_SECTIONS;
   const sectionIndex = sections.findIndex((section) => section.id === activeSectionId);
@@ -198,6 +244,8 @@ function ConjointDashboard() {
   const onNextView = sectionIndex < sections.length - 1 ? () => setActiveSectionId(sections[sectionIndex + 1].id) : undefined;
   const insightPersonas = mode === "single" ? [activePersona].filter(Boolean) : selectedPersonas;
   const resetView = (dataset, nextMode) => {
+    setSelectedRunId("");
+    setRunResult(null);
     setSelectedPersonaIds(getDefaultPersonaSelection(dataset, nextMode));
     setSelectedAttributeId("all");
     setSearchValue("");
@@ -208,7 +256,22 @@ function ConjointDashboard() {
 
   const handleDatasetChange = (datasetId) => {
     setSelectedDatasetId(datasetId);
-    resetView(datasets.find((dataset) => dataset.id === datasetId), mode);
+    const dataset = datasets.find((item) => item.id === datasetId);
+    setSelectedModelId(dataset?.defaultModelId || "");
+    resetView(dataset, mode);
+  };
+
+  const handleModelChange = (modelId) => {
+    setSelectedModelId(modelId);
+    resetView({ ...baseDataset, personas: baseDataset.personasByModel[modelId] || [] }, mode);
+  };
+
+  const handleSimulationComplete = async (run) => {
+    const dataset = await loadDashboardDataset({ id: run.survey_id }, configuredModels);
+    setDatasets((current) => current.map((item) => item.id === dataset.id ? dataset : item));
+    if (selectedDatasetIdRef.current !== dataset.id) return;
+    setSelectedModelId(run.model_id);
+    resetView({ ...dataset, personas: dataset.personasByModel[run.model_id] || [] }, mode);
   };
 
   const updatePriceComponent = (attribute, update) => {
@@ -256,6 +319,11 @@ function ConjointDashboard() {
 
   const runSelectedPersonaTests = async () => {
     if (!selectedDataset || selectedPersonas.length === 0 || isRunningPersonaTests) return;
+    const runModel = configuredModels.find((model) => model.id === activeModelId && model.configured);
+    if (!runModel) {
+      setPersonaTestMessage("Choose a configured LLM in Results model, or use the model selector under Run surveys with an LLM.");
+      return;
+    }
 
     try {
       setIsRunningPersonaTests(true);
@@ -263,14 +331,14 @@ function ConjointDashboard() {
       for (const persona of selectedPersonas) {
         await axios.post(
           `${API_URL}/conjoint-surveys/${selectedDataset.surveyId}/personas/${persona.sourcePersonaId}/run`,
-          { num_tasks: 8 }
+          { num_tasks: 8, model_id: runModel.id }
         );
       }
 
       const refreshedDataset = await loadDashboardDataset({
         id: selectedDataset.surveyId,
         title: selectedDataset.name
-      });
+      }, configuredModels);
       setDatasets((current) => current.map((dataset) =>
         dataset.id === refreshedDataset.id ? refreshedDataset : dataset
       ));
@@ -290,6 +358,8 @@ function ConjointDashboard() {
   };
 
   const handleTogglePersona = (personaId) => {
+    setSelectedRunId("");
+    setRunResult(null);
     setSelectionWarning("");
 
     if (mode === "single") {
@@ -419,6 +489,35 @@ function ConjointDashboard() {
         </div>
       ) : null}
 
+      <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <label className="text-sm font-semibold text-slate-800">Results model
+            <select aria-label="Results model" value={activeModelId || ""} onChange={(event) => handleModelChange(event.target.value)} className="mt-1 block max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+              {selectedDataset.modelOptions.map((model) => <option key={model.id} value={model.id}>{model.label} ({selectedDataset.personasByModel[model.id]?.length || 0} personas with results)</option>)}
+            </select>
+          </label>
+          <button type="button" onClick={() => navigate(`/personas/${selectedDataset.surveyId}`)} className="text-sm font-medium text-indigo-700 underline">Manage personas</button>
+        </div>
+        {mode === "single" && activeModelId !== "synthetic" && pooledPersona ? (
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="text-sm font-semibold text-slate-800">Results run
+              <select aria-label="Results run" value={activeRun ? String(activeRun.id) : ""}
+                onChange={(event) => { setRunResult(null); setSelectedRunId(event.target.value); }}
+                className="mt-1 block max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+                <option value="">All runs combined ({availableRuns.length})</option>
+                {availableRuns.map((run) => <option key={run.id} value={run.id}>Run #{run.id} / {run.tasks} tasks</option>)}
+              </select>
+            </label>
+            <p className="text-xs text-slate-500">{pooledPersona.name}: {activeRun ? `showing only run #${activeRun.id}` : "showing all completed runs for this model"}.</p>
+          </div>
+        ) : null}
+        <p className="text-xs text-slate-500">Charts use only the selected model. In individual analysis, select a saved run or combine all runs. Persona comparison combines each persona's runs. Synthetic and legacy results remain separate.</p>
+        <details>
+          <summary className="cursor-pointer py-2 text-sm font-semibold text-emerald-800">Run surveys with an LLM</summary>
+          <PersonaSimulationPanel key={selectedDataset.id} surveyId={selectedDataset.surveyId} personas={selectedDataset.personaDefinitions} runs={selectedDataset.runs} onComplete={handleSimulationComplete} />
+        </details>
+      </section>
+
       <div className="grid items-start gap-5 2xl:grid-cols-[minmax(0,1fr)_190px]">
         <nav aria-label="Analysis charts" className="flex flex-wrap gap-2 2xl:col-start-2 2xl:row-start-1 2xl:flex-col">
           {sections.map((section, index) => (
@@ -435,7 +534,9 @@ function ConjointDashboard() {
             <p className="text-xs text-slate-500" aria-live="polite">View {sectionIndex + 1} of {sections.length} &middot; {sections[sectionIndex].label}</p>
           </div>
           {personaTestMessage ? <p role="status" className={`rounded-lg px-3 py-2 text-sm ${personaTestMessage.startsWith("Test completed") ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-800"}`}>{personaTestMessage}</p> : null}
-          {selectedDataset.personas.length === 0 ? (
+          {runLoading ? <EmptyState title="Loading run" message={`Loading run #${activeRun.id}.`} />
+          : runError ? <div role="alert"><EmptyState title="Run unavailable" message={runError} /></div>
+          : selectedDataset.personas.length === 0 ? (
             <div className="rounded-3xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center shadow-sm">
               <h3 className="text-lg font-semibold text-slate-900">No response analysis yet</h3>
               <p className="mx-auto mt-2 max-w-xl text-sm text-slate-500">Run the survey to collect responses, or create a persona to run a simulated test. Analysis charts appear after responses are available.</p>

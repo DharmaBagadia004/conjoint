@@ -45,23 +45,49 @@ JSON example (array of profiles):
 
 You can now define personas and let an LLM take the conjoint survey on behalf of each persona.
 
-### Environment variables (backend)
+### Configure models
 
-- `OPENAI_API_KEY` (required for persona simulation)
-- `OPENAI_MODEL` (optional, default: `gpt-4o-mini`)
-- `OPENAI_API_BASE` (optional, default: `https://api.openai.com/v1`)
+Copy `conjoint-backend/.env.example` to `conjoint-backend/.env`. Set the provider API
+keys and comma-separated model lists: `OPENAI_MODELS`, `ANTHROPIC_MODELS`,
+`GEMINI_MODELS`, and/or `OLLAMA_MODELS`. For local models, start Ollama and use names
+from `ollama list`. Keys stay on the backend.
+
+From `conjoint-backend`, run `flask --app wsgi db upgrade` and restart the backend.
+
 ### Flow
 
-1. Open a survey from Dashboard using **Run Persona**.
-2. Define persona name + key/value attributes (for example, age, budget, risk preference).
-3. Click **Run with LLM**.
-4. Open results with filters:
-   - source: all/human/llm
-   - persona: specific persona (when source=llm)
+1. Open **Run Persona**, create a persona, and select **Run model**.
+2. Click **Run survey** for each persona. Change the model to run it again.
+3. Use **Reuse run** to ask different models the same questions.
+4. In **Analysis dashboard**, switch **Results model** to view that model's results.
+   You can also expand **Run surveys with an LLM** to run existing personas there.
+5. Open **Completed runs** to inspect an individual run or use model/persona/run
+   filters on the Results page.
 
-### API endpoints added
+Each run records its provider and model. Older runs remain labeled as legacy;
+synthetic responses and different models are kept separate in the dashboard.
 
-- `GET /api/conjoint-surveys/<survey_id>/personas`
-- `POST /api/conjoint-surveys/<survey_id>/personas`
-- `POST /api/conjoint-surveys/<survey_id>/personas/<persona_id>/run`
-- `GET /api/conjoint-surveys/<survey_id>/estimate?source=llm&persona_id=<id>`
+See [LLM persona runs](conjoint-app/docs/llm-persona-runs.md) for configuration,
+provider references, API parameters, and test commands.
+
+w1:
+
+For each persona - what was ranked highest. Top 3 attributes/levels - insights should be visual
+it might be okay to see one chart at a time, flip through (not scroll) to next plots. Or a menu on the right to select the next chart?
+We can have the most and least liked attribute and the level within them at the top or bottom
+Consolidated view 
+(product view - top 3 ranked and bottom 3 ranked attributes/levels)
+Parallel coordinate display
+try checking conjointly charts for comparisons
+Rank wise distribution - which attribute goes first,second,etc.
+
+w2:
+- Provide numerical ranges where applicable (price range because low/high is generic and vehicle owners know people prefer low. Question is how low)
+- Will have to do weighted mix and match of the attributes with levels. Doesn't make sense to have premium brand vehicle with low price. 
+- Another panel where we provide what levels of attributes are most prefered, with a real life example of said product. Ex - low price, advanced safety, economy brand car - Prius. Photo of said product, optional.
+-  Run the analysis against many different LLMs and compare results.
+-  Ranking plot should be comparison wise among different persona for each attribute
+  
+w3:
+- Shouldn't take that many tokens to generate an image with combination of most/least favored levels (experiment with LLMs to generate). But he is skeptical because using real world examples because paper.
+- 

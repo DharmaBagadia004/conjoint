@@ -1,16 +1,15 @@
 import csv
 import io
 import json
-import os
 import random
 import re
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
-from urllib import error, request as urllib_request
 
 from flask import Blueprint, jsonify, request
 
+from .llm import available_models, select_model, call_choice
 from .extensions import db
 from .models import (
     ConjointAttribute,
@@ -783,71 +782,34 @@ def _serialize_price_formula(price_formula):
     }
 
 
-def _call_llm_choice(survey, persona, task_number, option_a, option_b):
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        raise RuntimeError(
-            "OPENAI_API_KEY is not set. Configure it before running persona simulations."
-        )
+def _call_llm_choice(survey, persona, task_number, option_a, option_b, model):
+    return call_choice(survey, persona, task_number, option_a, option_b, model)
 
-    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-    api_base = os.getenv("OPENAI_API_BASE", "https://api.openai.com/v1").rstrip("/")
 
-    system_message = (
-        "You are a survey respondent simulator. "
-        "Given a persona and two product options, choose exactly one option. "
-        "Output valid JSON: {\"choice\":\"A\"} or {\"choice\":\"B\"}."
-    )
+def _run_model_id(respondent):
+    if respondent.llm_provider and respondent.llm_model:
+        return f"{respondent.llm_provider}:{respondent.llm_model}"
+    return "legacy"
 
-    user_message = (
-        f"Survey title: {survey.title}\n"
-        f"Task number: {task_number}\n"
-        f"Persona attributes: {json.dumps(persona.attributes, ensure_ascii=True)}\n"
-        f"Option A: {json.dumps(option_a, ensure_ascii=True)}\n"
-        f"Option B: {json.dumps(option_b, ensure_ascii=True)}\n"
-        "Choose the option this persona would prefer."
-    )
 
-    payload = {
-        "model": model,
-        "temperature": 0.2,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": system_message},
-            {"role": "user", "content": user_message},
-        ],
-    }
+@bp.route("/llm-models", methods=["GET"])
+def list_llm_models():
+    return jsonify(available_models())
 
-    req = urllib_request.Request(
-        f"{api_base}/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
 
-    try:
-        with urllib_request.urlopen(req, timeout=60) as response:
-            result = json.loads(response.read().decode("utf-8"))
-    except error.HTTPError as err:
-        details = err.read().decode("utf-8", errors="ignore")
-        raise RuntimeError(f"LLM request failed ({err.code}): {details[:200]}") from err
-    except error.URLError as err:
-        raise RuntimeError(f"LLM request failed: {err.reason}") from err
-
-    content = (
-        result.get("choices", [{}])[0]
-        .get("message", {})
-        .get("content", "")
-    )
-    choice = _extract_choice_from_llm_content(content)
-
-    if choice not in {"A", "B"}:
-        raise RuntimeError(f"LLM returned an invalid choice: {content}")
-
-    return choice
+@bp.route("/conjoint-surveys/<int:survey_id>/persona-runs", methods=["GET"])
+def list_persona_runs(survey_id):
+    ConjointSurvey.query.get_or_404(survey_id)
+    rows = (db.session.query(ConjointRespondent, db.func.count(ConjointChoice.id))
+            .outerjoin(ConjointChoice, ConjointChoice.respondent_id == ConjointRespondent.id)
+            .filter(ConjointRespondent.survey_id == survey_id, ConjointRespondent.source == "llm")
+            .group_by(ConjointRespondent.id).order_by(ConjointRespondent.id.desc()).all())
+    return jsonify([{
+        "id": run.id, "persona_id": run.persona_id, "model_id": _run_model_id(run),
+        "provider": run.llm_provider, "model": run.llm_model,
+        "model_label": f"{run.llm_provider} / {run.llm_model}" if run.llm_model else "Legacy (model unknown)",
+        "created_at": run.created_at.isoformat() if run.created_at else None, "tasks": count,
+    } for run, count in rows])
 
 
 @bp.route("/conjoint-surveys", methods=["POST"])
@@ -1174,9 +1136,13 @@ def run_persona_simulation(survey_id, persona_id):
         return jsonify({"error": "Persona does not belong to this survey."}), 400
 
     payload = request.get_json() or {}
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Expected a JSON object."}), 400
     num_tasks = payload.get("num_tasks", 8)
 
     try:
+        if isinstance(num_tasks, bool) or str(int(num_tasks)) != str(num_tasks).strip():
+            raise ValueError
         num_tasks = int(num_tasks)
     except (TypeError, ValueError):
         return jsonify({"error": "num_tasks must be an integer."}), 400
@@ -1184,46 +1150,54 @@ def run_persona_simulation(survey_id, persona_id):
     if num_tasks < 1 or num_tasks > 50:
         return jsonify({"error": "num_tasks must be between 1 and 50."}), 400
 
-    respondent = ConjointRespondent(
-        survey_id=survey.id,
-        source="llm",
-        persona_id=persona.id,
-    )
-    db.session.add(respondent)
-    db.session.flush()
+    try:
+        model = select_model(payload.get("model_id"))
+    except ValueError as err:
+        return jsonify({"error": str(err)}), 400
 
+    reuse_run_id = payload.get("reuse_run_id")
+    task_options = None
+    if reuse_run_id is not None:
+        try:
+            reuse_run_id = int(reuse_run_id)
+        except (TypeError, ValueError):
+            return jsonify({"error": "reuse_run_id must be an integer."}), 400
+        previous = ConjointRespondent.query.filter_by(id=reuse_run_id, survey_id=survey.id, source="llm").first()
+        if not previous or not previous.choices:
+            return jsonify({"error": "Choose a completed LLM run from this survey to reuse its tasks."}), 400
+        task_options = [(choice.option_a, choice.option_b) for choice in sorted(previous.choices, key=lambda choice: choice.task_number)]
+        if len(task_options) > 50:
+            return jsonify({"error": "The selected run exceeds the 50 task limit."}), 400
+        num_tasks = len(task_options)
+
+    # Collect every choice before writing: no partial runs or SQLite write lock during network calls.
+    completed = []
     try:
         for task_number in range(1, num_tasks + 1):
-            option_a, option_b = _generate_task_options(survey, survey.attributes)
+            option_a, option_b = task_options[task_number - 1] if task_options else _generate_task_options(survey, survey.attributes)
             chosen_option = _call_llm_choice(
-                survey=survey,
-                persona=persona,
-                task_number=task_number,
-                option_a=option_a,
-                option_b=option_b,
+                survey=survey, persona=persona, task_number=task_number,
+                option_a=option_a, option_b=option_b, model=model,
             )
-
-            db.session.add(
-                ConjointChoice(
-                    respondent_id=respondent.id,
-                    task_number=task_number,
-                    option_a=option_a,
-                    option_b=option_b,
-                    chosen_option=chosen_option,
-                )
-            )
-    except RuntimeError as err:
+            completed.append((task_number, option_a, option_b, chosen_option))
+    except (RuntimeError, ValueError) as err:
         db.session.rollback()
         return jsonify({"error": str(err)}), 502
 
+    respondent = ConjointRespondent(
+        survey_id=survey.id, source="llm", persona_id=persona.id,
+        llm_provider=model["provider"], llm_model=model["model"],
+    )
+    db.session.add(respondent)
+    db.session.flush()
+    for task_number, option_a, option_b, chosen_option in completed:
+        db.session.add(ConjointChoice(respondent_id=respondent.id, task_number=task_number,
+                                    option_a=option_a, option_b=option_b, chosen_option=chosen_option))
     db.session.commit()
-
     return jsonify({
-        "message": "Persona simulation completed.",
-        "respondent_id": respondent.id,
-        "survey_id": survey.id,
-        "persona": _serialize_persona(persona),
-        "tasks": num_tasks,
+        "message": "Persona simulation completed.", "respondent_id": respondent.id,
+        "survey_id": survey.id, "persona": _serialize_persona(persona), "tasks": num_tasks,
+        "model_id": model["id"], "provider": model["provider"], "model": model["model"],
     }), 201
 
 
@@ -1315,6 +1289,27 @@ def estimate_conjoint_survey(survey_id):
         choices_query = choices_query.filter(ConjointRespondent.source == source)
     if persona_id_int is not None:
         choices_query = choices_query.filter(ConjointRespondent.persona_id == persona_id_int)
+
+    model_id = request.args.get("model_id", "").strip()
+    run_id = request.args.get("run_id", "").strip()
+    if model_id or run_id:
+        if source not in {"all", "llm"}:
+            return jsonify({"error": "Model and run filters require the LLM source."}), 400
+        filters = [ConjointRespondent.source == "llm"]
+        if model_id == "legacy":
+            filters.append(db.or_(ConjointRespondent.llm_provider.is_(None), ConjointRespondent.llm_model.is_(None)))
+        elif model_id:
+            provider, separator, model = model_id.partition(":")
+            if not separator or provider not in {"openai", "anthropic", "gemini", "ollama"} or not model:
+                return jsonify({"error": "model_id must identify a provider and model."}), 400
+            filters.extend([ConjointRespondent.llm_provider == provider, ConjointRespondent.llm_model == model])
+        if run_id:
+            try:
+                filters.append(ConjointRespondent.id == int(run_id))
+            except ValueError:
+                return jsonify({"error": "run_id must be an integer."}), 400
+        respondent_query = respondent_query.filter(*filters)
+        choices_query = choices_query.filter(*filters)
 
     choices = choices_query.all()
     if not choices:
@@ -1445,5 +1440,7 @@ def estimate_conjoint_survey(survey_id):
         "filter": {
             "source": source,
             "persona_id": persona_id_int,
+            "model_id": model_id or None,
+            "run_id": int(run_id) if run_id else None,
         },
     })

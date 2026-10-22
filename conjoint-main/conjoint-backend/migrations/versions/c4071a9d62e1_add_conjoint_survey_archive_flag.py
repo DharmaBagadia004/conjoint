@@ -16,6 +16,9 @@ depends_on = None
 
 
 def upgrade():
+    # Older app versions also added this column during startup.
+    if "is_archived" in {column["name"] for column in sa.inspect(op.get_bind()).get_columns("conjoint_survey")}:
+        return
     with op.batch_alter_table("conjoint_survey", schema=None) as batch_op:
         batch_op.add_column(
             sa.Column("is_archived", sa.Boolean(), nullable=False, server_default=sa.false())

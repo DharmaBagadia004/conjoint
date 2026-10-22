@@ -131,6 +131,8 @@ class ConjointRespondent(db.Model):
         nullable=False
     )
     source = db.Column(db.String(20), nullable=False, default="human")
+    llm_provider = db.Column(db.String(32), nullable=True)
+    llm_model = db.Column(db.String(255), nullable=True)
     persona_id = db.Column(
         db.Integer,
         db.ForeignKey("conjoint_persona.id"),

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { getPersonaColorMap } from "./dashboardUtils";
-import { consolidatePreferences, rankAttributes, rankDistribution } from "./rankingUtils";
+import { consolidatePreferences, rankAttributes, rankPersonasByAttribute } from "./rankingUtils";
 import UtilityExportButton from "./UtilityExportButton";
 
 const percent = (value) => `${(value * 100).toFixed(1)}%`;
@@ -116,88 +116,49 @@ function ParallelCoordinates({ personas }) {
 }
 
 function RankComparisonPlot({ personas }) {
-  const rows = rankDistribution(personas);
-  const personaColors = getPersonaColorMap(personas);
-  const rankCount = Math.max(1, ...rows.map((row) => row.counts.length));
-  const chartWidth = 920;
-  const chartLeft = 190;
-  const chartRight = 32;
-  const chartTop = 20;
-  const rowHeight = 54;
-  const chartBottom = chartTop + rows.length * rowHeight;
-  const rankX = (rank) => rankCount === 1
-    ? chartLeft + (chartWidth - chartLeft - chartRight) / 2
-    : chartLeft + ((rank - 1) / (rankCount - 1)) * (chartWidth - chartLeft - chartRight);
+  const rows = rankPersonasByAttribute(personas);
+  const rankColors = ["#115e59", "#0f766e", "#99f6e4", "#ccfbf1", "#f0fdfa"];
+  const colorIndex = (rank) => personas.length <= 1 ? 0
+    : Math.round((rank - 1) / (personas.length - 1) * (rankColors.length - 1));
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <div>
-        <h2 className="text-xl font-semibold text-slate-900">Attribute importance rank by persona</h2>
-        <p className="mt-1 text-sm text-slate-500">Compare each selected persona's rank for every attribute. Rank #1 is most important.</p>
+        <h2 className="text-xl font-semibold text-slate-900">Persona rank comparison</h2>
+        <p className="mt-1 text-sm text-slate-500">Compare personas across each attribute. Each cell shows rank and attribute importance.</p>
       </div>
-      <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs text-slate-600" role="list" aria-label="Persona colors">
-        {personas.map((persona) => <span key={persona.id} role="listitem" className="flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full" style={{ background: personaColors[persona.id]?.stroke }} />{persona.name}</span>)}
+      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600" aria-label="Rank color scale">
+        <span className="mr-1 font-medium">Highest rank</span>
+        {personas.map((persona, index) => (
+          <span key={persona.id} className="rounded-md px-2.5 py-1 font-semibold" style={{ backgroundColor: rankColors[colorIndex(index + 1)], color: colorIndex(index + 1) < 2 ? "white" : "#134e4a" }}>#{index + 1}</span>
+        ))}
+        <span className="ml-1">Lowest rank</span>
       </div>
-      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white p-3">
-        <svg viewBox={`0 0 ${chartWidth} ${chartBottom + 42}`} style={{ minWidth: chartWidth }} className="w-full" role="img" aria-label="Attribute importance ranks compared across selected personas">
-          {Array.from({ length: rankCount }, (_, index) => index + 1).map((rank) => (
-            <g key={rank}>
-              <line x1={rankX(rank)} x2={rankX(rank)} y1={chartTop - 8} y2={chartBottom} stroke="#e2e8f0" />
-              <text x={rankX(rank)} y={chartBottom + 23} textAnchor="middle" fontSize="11" fill="#64748b">#{rank}</text>
-            </g>
-          ))}
-          {rows.map((row, rowIndex) => {
-            const centerY = chartTop + rowIndex * rowHeight + rowHeight / 2;
-            return <g key={row.id}>
-              <text x={chartLeft - 14} y={centerY + 4} textAnchor="end" fontSize="12" fill="#334155">{row.name}</text>
-              <line x1={chartLeft} x2={chartWidth - chartRight} y1={centerY} y2={centerY} stroke="#f1f5f9" />
-              {personas.map((persona, personaIndex) => {
-                const entry = row.personaRanks.find((item) => item.personaId === persona.id);
-                if (!entry) return null;
-                const offset = (personaIndex - (personas.length - 1) / 2) * 8;
-                return <circle key={persona.id} cx={rankX(entry.rank)} cy={centerY + offset} r="5" fill={personaColors[persona.id]?.stroke || "#475569"} stroke="white" strokeWidth="1.5">
-                  <title>{`${persona.name}: ${row.name}, rank #${entry.rank}, ${percent(entry.importance)} importance`}</title>
-                </circle>;
-              })}
-            </g>;
-          })}
-          <text x={(chartLeft + chartWidth - chartRight) / 2} y={chartBottom + 40} textAnchor="middle" fontSize="11" fill="#64748b">Importance rank · lower rank is more important</text>
-        </svg>
-      </div>
-      <div className="overflow-x-auto rounded-xl border border-slate-200">
-        <table className="w-full text-left text-sm">
-          <caption className="bg-slate-50 p-4 text-left">
-            <span className="block font-semibold text-slate-800">Exact rank by persona</span>
-            <span className="mt-1 block text-xs text-slate-500">Each cell shows the attribute's rank and importance for that persona.</span>
-          </caption>
-          <thead className="border-y border-slate-200 bg-slate-50 text-slate-700">
-            <tr><th scope="col" className="px-4 py-3">Attribute</th>{personas.map((persona) => <th key={persona.id} scope="col" className="min-w-[130px] px-4 py-3">{persona.name}</th>)}</tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.id} className="border-b border-slate-100 last:border-b-0">
-                <th scope="row" className="px-4 py-3 font-medium text-slate-800">{row.name}</th>
+      {rows.length ? (
+        <div className="max-w-full overflow-x-auto rounded-xl border border-slate-200 p-2" tabIndex={0} role="region" aria-label="Persona rank heatmap, scroll horizontally to see all personas">
+          <table className="table-fixed border-separate border-spacing-1 text-sm" style={{ width: 160 + personas.length * 116 }}>
+            <caption className="sr-only">Personas ranked by importance within each attribute. Darker cells indicate higher ranks; percentages show importance.</caption>
+            <colgroup><col style={{ width: 160 }} />{personas.map((persona) => <col key={persona.id} style={{ width: 116 }} />)}</colgroup>
+            <thead><tr>
+              <th scope="col" className="sticky left-0 z-10 bg-white px-3 py-2 text-left text-xs font-medium text-slate-500">Attribute</th>
+              {personas.map((persona) => <th key={persona.id} scope="col" className="break-words px-2 py-2 text-center text-xs font-semibold text-slate-700">{persona.name}</th>)}
+            </tr></thead>
+            <tbody>{rows.map((row) => (
+              <tr key={row.id}>
+                <th scope="row" className="sticky left-0 z-10 break-words bg-white px-3 py-2 text-left text-sm font-medium text-slate-700">{row.name}</th>
                 {personas.map((persona) => {
                   const entry = row.personaRanks.find((item) => item.personaId === persona.id);
-                  return <td key={persona.id} className="px-4 py-3">{entry ? (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded px-2 py-1 text-xs font-semibold text-white" style={{ background: personaColors[persona.id]?.stroke || "#475569" }}>#{entry.rank}</span>
-                      <span className="text-xs tabular-nums text-slate-500">{percent(entry.importance)}</span>
-                    </div>
-                  ) : <span className="text-xs text-slate-500">Not available</span>}</td>;
+                  const shade = entry ? colorIndex(entry.rank) : 0;
+                  return <td key={persona.id} className="rounded-lg px-2 py-2 text-center tabular-nums" style={{ backgroundColor: entry ? rankColors[shade] : "#f1f5f9", color: entry && shade < 2 ? "white" : "#134e4a" }}>
+                    {entry ? <><span className="block text-lg font-bold leading-6">#{entry.rank}</span><span className="block text-xs">{percent(entry.importance)}</span></> : <span className="text-xs text-slate-500">Not available</span>}
+                  </td>;
                 })}
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className="rounded-xl bg-slate-50 p-4 text-xs leading-5 text-slate-600">
-        <p className="font-semibold text-slate-800">How to read this chart</p>
-        <p className="mt-1">Each row is an attribute and each colored dot is a persona. Dots are vertically offset when personas share the same rank.</p>
-        <p className="mt-2">Hover over a dot for the persona name and importance score. The table gives the exact rank and importance for every persona.</p>
-        <p className="mt-2">Rows are sorted by mean rank across personas; lower mean rank means greater importance. Each persona has equal weight.</p>
-        <p className="mt-2">Ranks are calculated from estimated attribute importance, not observed respondent rankings. Ties share a rank and skip the next position (1, 1, 3).</p>
-      </div>
+            ))}</tbody>
+          </table>
+        </div>
+      ) : <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-500">No attribute importance scores are available for these personas.</p>}
+      <p className="max-w-3xl text-xs leading-5 text-slate-500">Read across a row: #1 is the persona with the highest importance for that attribute. Darker cells mean a higher rank, not a larger percentage difference. Equal scores share a rank (1, 1, 3); missing scores are excluded. Ranks update when you change the selected personas.</p>
     </div>
   );
 }

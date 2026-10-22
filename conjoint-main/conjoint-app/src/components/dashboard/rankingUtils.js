@@ -15,6 +15,26 @@ export function rankAttributes(persona) {
   }));
 }
 
+// Compare personas within one attribute, using their importance for that attribute.
+export function rankPersonasByAttribute(personas) {
+  const attributeIds = [...new Set(personas.flatMap((persona) => persona.attributes.map((attribute) => attribute.id)))];
+  return attributeIds.flatMap((id) => {
+    const entries = personas.flatMap((persona) => {
+      const attribute = persona.attributes.find((item) => item.id === id);
+      if (!attribute || !Number.isFinite(attribute.importance)) return [];
+      return [{ name: persona.name, personaId: persona.id, attributeName: attribute.name, importance: attribute.importance }];
+    });
+    if (!entries.length) return [];
+    return [{
+      id,
+      name: entries[0].attributeName,
+      personaRanks: rankItems(entries, "importance").map((entry) => ({
+        personaId: entry.personaId, personaName: entry.name, rank: entry.rank, importance: entry.importance,
+      })),
+    }];
+  }).sort((left, right) => left.name.localeCompare(right.name));
+}
+
 export function consolidatePreferences(personas) {
   const attributeIds = [...new Set(personas.flatMap((persona) => persona.attributes.map((a) => a.id)))];
   const attributes = attributeIds.map((id) => {

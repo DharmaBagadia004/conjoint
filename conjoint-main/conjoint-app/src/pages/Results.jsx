@@ -14,6 +14,8 @@ import {
   CartesianGrid
 } from "recharts";
 
+const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+
 const shortenLabel = (value, max = 28) => {
   if (!value) return "";
   return value.length > max ? `${value.slice(0, max - 3)}...` : value;
@@ -26,50 +28,54 @@ function Results() {
   const [survey, setSurvey] = useState(null);
   const [analysis, setAnalysis] = useState(null);
   const [personas, setPersonas] = useState([]);
+  const [runs, setRuns] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
   const [selectedAttribute, setSelectedAttribute] = useState("");
 
   const sourceFilter = searchParams.get("source") || "all";
   const personaFilter = searchParams.get("persona_id") || "";
+  const modelFilter = searchParams.get("model_id") || "";
+  const runFilter = searchParams.get("run_id") || "";
 
   useEffect(() => {
+    let active = true;
     const fetchResults = async () => {
+      setIsLoading(true);
+      setError("");
       try {
-        setError("");
-
-        const surveyRes = await axios.get(
-          `http://localhost:5000/api/conjoint-surveys/${id}`
-        );
+        const [surveyRes, personasRes, runsRes] = await Promise.all([
+          axios.get(`${API_URL}/conjoint-surveys/${id}`),
+          axios.get(`${API_URL}/conjoint-surveys/${id}/personas`),
+          axios.get(`${API_URL}/conjoint-surveys/${id}/persona-runs`)
+        ]);
+        if (!active) return;
         setSurvey(surveyRes.data);
-
-        const estimateRes = await axios.get(
-          `http://localhost:5000/api/conjoint-surveys/${id}/estimate`,
-          {
-            params: {
-              source: sourceFilter,
-              ...(personaFilter ? { persona_id: personaFilter } : {})
-            }
-          }
-        );
-        setAnalysis(estimateRes.data);
-
-        const personasRes = await axios.get(
-          `http://localhost:5000/api/conjoint-surveys/${id}/personas`
-        );
         setPersonas(personasRes.data);
+        setRuns(runsRes.data);
+        const estimateRes = await axios.get(`${API_URL}/conjoint-surveys/${id}/estimate`, {
+          params: {
+            source: sourceFilter,
+            ...(personaFilter ? { persona_id: personaFilter } : {}),
+            ...(modelFilter ? { model_id: modelFilter } : {}),
+            ...(runFilter ? { run_id: runFilter } : {})
+          }
+        });
+        if (active) setAnalysis(estimateRes.data);
       } catch (err) {
-        console.error(err);
-        setError(
-          err?.response?.data?.error ||
-            "Unable to generate analysis for this survey yet."
-        );
+        if (active) {
+          setAnalysis(null);
+          setError(err?.response?.data?.error || "Unable to generate analysis for this survey yet.");
+        }
+      } finally {
+        if (active) setIsLoading(false);
       }
     };
-
     fetchResults();
-  }, [id, sourceFilter, personaFilter]);
+    return () => { active = false; };
+  }, [id, sourceFilter, personaFilter, modelFilter, runFilter]);
 
-  const updateFilters = (nextSource, nextPersona = "") => {
+  const updateFilters = (nextSource, nextPersona = "", nextModel = modelFilter, nextRun = "") => {
     const params = new URLSearchParams();
 
     if (nextSource && nextSource !== "all") {
@@ -80,28 +86,82 @@ function Results() {
       params.set("persona_id", nextPersona);
     }
 
+    if (nextSource === "llm") {
+      const model = nextModel || runs[0]?.model_id;
+      if (model) params.set("model_id", model);
+      if (nextRun) params.set("run_id", nextRun);
+    }
     setSearchParams(params);
   };
 
-  if (error) {
-    return (
-      <div className="flex items-center justify-center min-h-[60vh]">
-        <div className="bg-white border border-gray-200 rounded-2xl p-8 shadow-sm max-w-xl text-center">
-          <h2 className="text-xl font-semibold text-gray-900 mb-2">
-            No Analysis Available
-          </h2>
-          <p className="text-sm text-gray-500">{error}</p>
+  const filterPanel = (
+      <div className="bg-white border border-gray-200 rounded-2xl p-6 shadow-sm mb-12">
+        <h2 className="text-sm font-semibold text-gray-900 mb-3">
+          Result Filters
+        </h2>
+        <div className="flex flex-wrap items-end gap-4">
+          <div>
+            <label className="block text-sm text-gray-600 mb-1">
+              Source
+            </label>
+            <select
+              aria-label="Response source"
+              value={sourceFilter}
+              onChange={(e) => updateFilters(e.target.value, "")}
+              className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              <option value="all">All Respondents</option>
+              <option value="human">Human Only</option>
+              <option value="llm">LLM Only</option>
+              <option value="synthetic">Synthetic Test Runs</option>
+            </select>
+          </div>
+
+          {sourceFilter === "llm" && (
+            <div>
+              <label className="block text-sm text-gray-600 mb-1">
+                Persona
+              </label>
+              <select
+                aria-label="Results persona"
+                value={personaFilter}
+                onChange={(e) => updateFilters("llm", e.target.value)}
+                className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="">All Personas</option>
+                {personas.map((persona) => (
+                  <option key={persona.id} value={persona.id}>
+                    {persona.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          {sourceFilter === "llm" && <>
+            <label className="text-sm text-gray-600">Model
+              <select aria-label="Results model" value={modelFilter} onChange={(event) => updateFilters("llm", personaFilter, event.target.value)} className="mt-1 block rounded-lg border border-gray-300 px-3 py-2">
+                {!modelFilter && <option value="">All models (pooled)</option>}
+                {[...new Map(runs.map((run) => [run.model_id, run.model_label])).entries()].map(([modelId, label]) => <option key={modelId} value={modelId}>{label}</option>)}
+              </select>
+            </label>
+            <label className="text-sm text-gray-600">Run
+              <select aria-label="Results run" value={runFilter} onChange={(event) => updateFilters("llm", personaFilter, modelFilter, event.target.value)} className="mt-1 block rounded-lg border border-gray-300 px-3 py-2">
+                <option value="">All matching runs</option>
+                {runs.filter((run) => (!modelFilter || run.model_id === modelFilter) && (!personaFilter || String(run.persona_id) === personaFilter)).map((run) => <option key={run.id} value={run.id}>Run #{run.id} / {run.tasks} tasks</option>)}
+              </select>
+            </label>
+          </>}
         </div>
       </div>
-    );
-  }
+  );
 
-  if (!survey || !analysis)
-    return (
-      <div className="flex items-center justify-center min-h-[60vh]">
-        <p className="text-gray-500 text-sm">Loading analysis...</p>
-      </div>
-    );
+  if (isLoading) return <p className="p-8 text-sm text-gray-500">Loading analysis...</p>;
+  if (error || !survey || !analysis) return (
+    <div className="mx-auto max-w-6xl">
+      {filterPanel}
+      <p role="alert" className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600">{error || "No analysis available."}</p>
+    </div>
+  );
 
   const importanceData = Object.entries(
     analysis.importance
@@ -196,48 +256,7 @@ function Results() {
         </div>
       </div>
 
-      <div className="bg-white border border-gray-200 rounded-2xl p-6 shadow-sm mb-12">
-        <h2 className="text-sm font-semibold text-gray-900 mb-3">
-          Result Filters
-        </h2>
-        <div className="flex flex-wrap items-end gap-4">
-          <div>
-            <label className="block text-sm text-gray-600 mb-1">
-              Source
-            </label>
-            <select
-              value={sourceFilter}
-              onChange={(e) => updateFilters(e.target.value, "")}
-              className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              <option value="all">All Respondents</option>
-              <option value="human">Human Only</option>
-              <option value="llm">LLM Only</option>
-              <option value="synthetic">Synthetic Test Runs</option>
-            </select>
-          </div>
-
-          {sourceFilter === "llm" && (
-            <div>
-              <label className="block text-sm text-gray-600 mb-1">
-                Persona
-              </label>
-              <select
-                value={personaFilter}
-                onChange={(e) => updateFilters("llm", e.target.value)}
-                className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              >
-                <option value="">All Personas</option>
-                {personas.map((persona) => (
-                  <option key={persona.id} value={persona.id}>
-                    {persona.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-        </div>
-      </div>
+      {filterPanel}
 
       {/* Importance Chart */}
       <div className="bg-white border border-gray-200 rounded-2xl p-8 shadow-sm mb-12">

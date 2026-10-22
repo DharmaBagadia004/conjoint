@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import axios from "axios";
+import PersonaSimulationPanel from "../components/PersonaSimulationPanel";
 import { v4 as uuidv4 } from "uuid";
+
+const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
 
 function PersonaRunner() {
   const { id } = useParams();
@@ -12,23 +15,24 @@ function PersonaRunner() {
   const [isLoading, setIsLoading] = useState(true);
 
   const [personaName, setPersonaName] = useState("");
-  const [numTasks, setNumTasks] = useState(8);
+  const [runs, setRuns] = useState([]);
   const [isSavingPersona, setIsSavingPersona] = useState(false);
-  const [runningPersonaId, setRunningPersonaId] = useState(null);
 
   const [rows, setRows] = useState([
     { id: uuidv4(), key: "", value: "" }
   ]);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (showLoading = true) => {
     try {
-      setIsLoading(true);
-      const [surveyRes, personasRes] = await Promise.all([
-        axios.get(`http://localhost:5000/api/conjoint-surveys/${id}`),
-        axios.get(`http://localhost:5000/api/conjoint-surveys/${id}/personas`)
+      if (showLoading) setIsLoading(true);
+      const [surveyRes, personasRes, runsRes] = await Promise.all([
+        axios.get(`${API_URL}/conjoint-surveys/${id}`),
+        axios.get(`${API_URL}/conjoint-surveys/${id}/personas`),
+        axios.get(`${API_URL}/conjoint-surveys/${id}/persona-runs`)
       ]);
       setSurvey(surveyRes.data);
       setPersonas(personasRes.data);
+      setRuns(runsRes.data);
     } catch (error) {
       console.error(error);
       alert("Unable to load survey/personas.");
@@ -84,7 +88,7 @@ function PersonaRunner() {
     try {
       setIsSavingPersona(true);
       await axios.post(
-        `http://localhost:5000/api/conjoint-surveys/${id}/personas`,
+        `${API_URL}/conjoint-surveys/${id}/personas`,
         {
           name: personaName.trim(),
           attributes
@@ -93,7 +97,7 @@ function PersonaRunner() {
 
       setPersonaName("");
       setRows([{ id: uuidv4(), key: "", value: "" }]);
-      await loadData();
+      await loadData(false);
     } catch (error) {
       console.error(error);
       alert(error?.response?.data?.error || "Unable to create persona.");
@@ -102,25 +106,9 @@ function PersonaRunner() {
     }
   };
 
-  const runPersona = async (persona) => {
-    try {
-      setRunningPersonaId(persona.id);
-      await axios.post(
-        `http://localhost:5000/api/conjoint-surveys/${id}/personas/${persona.id}/run`,
-        {
-          num_tasks: Number(numTasks) || 8
-        }
-      );
-
-      navigate(
-        `/analysis-dashboard?surveyId=${id}`
-      );
-    } catch (error) {
-      console.error(error);
-      alert(error?.response?.data?.error || "Unable to run persona.");
-    } finally {
-      setRunningPersonaId(null);
-    }
+  const refreshRuns = async () => {
+    const { data } = await axios.get(`${API_URL}/conjoint-surveys/${id}/persona-runs`);
+    setRuns(data);
   };
 
   const deletePersona = async (persona) => {
@@ -133,9 +121,9 @@ function PersonaRunner() {
 
     try {
       await axios.delete(
-        `http://localhost:5000/api/conjoint-surveys/${id}/personas/${persona.id}`
+        `${API_URL}/conjoint-surveys/${id}/personas/${persona.id}`
       );
-      await loadData();
+      await loadData(false);
     } catch (error) {
       console.error(error);
       alert(error?.response?.data?.error || "Unable to delete persona.");
@@ -235,86 +223,13 @@ function PersonaRunner() {
           </div>
         </div>
 
-        <div className="bg-white border border-gray-200 rounded-2xl p-6 shadow-sm">
-          <div className="flex justify-between items-center mb-4">
-            <h2 className="text-lg font-semibold text-gray-900">
-              Run Persona
-            </h2>
-
-            <div className="flex items-center gap-2">
-              <label className="text-sm text-gray-500">Tasks</label>
-              <input
-                type="number"
-                min={1}
-                max={50}
-                value={numTasks}
-                onChange={(e) => setNumTasks(e.target.value)}
-                className="w-20 border border-gray-300 rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
-          </div>
-
-          {personas.length === 0 ? (
-            <p className="text-sm text-gray-500">
-              No personas yet. Define one to start simulation.
-            </p>
-          ) : (
-            <div className="space-y-4">
-              {personas.map((persona) => (
-                <div
-                  key={persona.id}
-                  className="relative border border-gray-200 rounded-xl p-4"
-                >
-                  <button
-                    onClick={() => deletePersona(persona)}
-                    disabled={runningPersonaId === persona.id}
-                    className="absolute right-4 top-4 rounded-full p-2 text-red-500 hover:bg-red-50 hover:text-red-600 transition disabled:opacity-60"
-                    aria-label={`Delete persona ${persona.name}`}
-                    title="Delete persona"
-                  >
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.8"
-                      className="h-4 w-4"
-                    >
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M4 7h16" />
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M10 11v6" />
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M14 11v6" />
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12" />
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3" />
-                    </svg>
-                  </button>
-
-                  <div className="flex justify-between items-start gap-4 pr-10">
-                    <div>
-                      <h3 className="text-sm font-semibold text-gray-900">
-                        {persona.name}
-                      </h3>
-                      <p className="text-xs text-gray-500 mt-1">
-                        {Object.entries(persona.attributes || {})
-                          .map(([key, value]) => `${key}: ${value}`)
-                          .join(" | ")}
-                      </p>
-                    </div>
-
-                    <button
-                      onClick={() => runPersona(persona)}
-                      disabled={runningPersonaId === persona.id}
-                      className="bg-emerald-600 text-white px-4 py-2 rounded-lg text-xs font-medium hover:bg-emerald-700 transition disabled:opacity-60"
-                    >
-                      {runningPersonaId === persona.id
-                        ? "Running..."
-                        : "Run test with this persona"}
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        <PersonaSimulationPanel
+          surveyId={id}
+          personas={personas}
+          runs={runs}
+          onComplete={refreshRuns}
+          onDelete={deletePersona}
+        />
       </div>
     </div>
   );

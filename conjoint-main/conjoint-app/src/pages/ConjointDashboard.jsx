@@ -14,6 +14,7 @@ import EmptyState from "../components/dashboard/EmptyState";
 import PersonaSimulationPanel from "../components/PersonaSimulationPanel";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+const ACTIVE_MODEL_IDS = new Set(["openai:gpt-6-luna", "ollama:qwen3:8b"]);
 
 const MAX_COMPARISON_PERSONAS = 5;
 
@@ -81,8 +82,8 @@ async function loadDashboardDataset(surveySummary, configuredModels) {
     axios.get(`${API_URL}/conjoint-surveys/${surveySummary.id}/persona-runs`)
   ]);
   const survey = surveyResponse.data;
-  const runs = runsResponse.data;
-  const options = new Map(configuredModels.map((model) => [model.id, { id: model.id, label: model.label }]));
+  const runs = runsResponse.data.filter((run) => ACTIVE_MODEL_IDS.has(run.model_id));
+  const options = new Map(configuredModels.filter((model) => ACTIVE_MODEL_IDS.has(model.id)).map((model) => [model.id, { id: model.id, label: model.label }]));
   runs.forEach((run) => {
     if (!options.has(run.model_id)) options.set(run.model_id, { id: run.model_id, label: run.model_label });
   });
@@ -565,7 +566,10 @@ function ConjointDashboard() {
             </>
           ) : (
             <PlotNavigation onPrevious={onPreviousView} onNext={onNextView}>
-              <PreferenceInsights key={selectedDataset.id} view={activeSectionId} personas={insightPersonas} />
+              <PreferenceInsights key={selectedDataset.id} view={activeSectionId} personas={insightPersonas}
+                surveyId={selectedDataset.surveyId} runs={selectedDataset.runs}
+                personaDefinitions={selectedDataset.personaDefinitions} modelOptions={selectedDataset.modelOptions}
+                personasByModel={selectedDataset.personasByModel} initialModelId={activeModelId} />
             </PlotNavigation>
           )}
         </div>

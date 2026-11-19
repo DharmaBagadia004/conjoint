@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import axios from "axios";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+const ACTIVE_MODEL_IDS = new Set(["openai:gpt-6-luna", "ollama:qwen3:8b"]);
 
 export default function PersonaSimulationPanel({ surveyId, personas, runs = [], onComplete, onDelete }) {
   const [models, setModels] = useState([]);
@@ -13,17 +14,26 @@ export default function PersonaSimulationPanel({ surveyId, personas, runs = [], 
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [loading, setLoading] = useState(true);
+  const [modelListError, setModelListError] = useState("");
 
-  useEffect(() => {
-    let active = true;
-    axios.get(`${API_URL}/llm-models`).then(({ data }) => {
-      if (!active) return;
-      setModels(data);
-      setModelId(data.find((model) => model.configured)?.id || "");
-    }).catch(() => { if (active) setError("Unable to load the model list. Check the backend connection."); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, []);
+  const loadModels = async ({ preserveSelection = false } = {}) => {
+    setLoading(true);
+    setModelListError("");
+    try {
+      const { data } = await axios.get(`${API_URL}/llm-models`);
+      const activeModels = data.filter((model) => ACTIVE_MODEL_IDS.has(model.id));
+      setModels(activeModels);
+      setModelId((current) => preserveSelection && activeModels.some((model) => model.id === current && model.configured)
+        ? current
+        : (activeModels.find((model) => model.configured)?.id || ""));
+    } catch {
+      setModelListError("Unable to load models. Check that the backend is running, then retry.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { loadModels(); }, []);
 
   const selectedModel = models.find((model) => model.id === modelId);
   const busy = runningId !== null;
@@ -56,7 +66,12 @@ export default function PersonaSimulationPanel({ surveyId, personas, runs = [], 
 
   return (
     <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-sm">
-      <div><h2 className="text-lg font-semibold">Run persona surveys</h2><p className="mt-1 text-sm text-slate-500">Choose a model, then run the survey for each persona. Each run is saved separately.</p></div>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div><h2 className="text-lg font-semibold">Run persona surveys</h2><p className="mt-1 text-sm text-slate-500">Choose a model, then run the survey for each persona. Each run is saved separately.</p></div>
+        <button type="button" onClick={() => loadModels({ preserveSelection: true })} disabled={loading || busy} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+          {loading ? "Checking models…" : "Refresh models"}
+        </button>
+      </div>
       <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_100px]">
         <label className="text-sm font-medium">Run model
           <select aria-label="Run model" value={modelId} disabled={busy || loading} onChange={(e) => setModelId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:opacity-60">
@@ -68,14 +83,19 @@ export default function PersonaSimulationPanel({ surveyId, personas, runs = [], 
           <input aria-label="Number of survey tasks" type="number" min="1" max="50" value={reusableRun ? reusableRun.tasks : numTasks} disabled={busy || Boolean(reusableRun)} onChange={(e) => setNumTasks(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100" />
         </label>
       </div>
-      {!loading && !models.some((model) => model.configured) && <p className="text-sm text-amber-800">Configure model names and API keys on the backend, or add your local models to OLLAMA_MODELS. Then reload this page.</p>}
+      {modelListError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-800">{modelListError}</p>}
+      {!loading && !models.some((model) => model.configured) && <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+        <p className="font-semibold">No run model is configured yet</p>
+        <p className="mt-1">After Ollama finishes downloading the model, confirm it appears in `ollama list`. The backend `.env` should contain `OLLAMA_MODELS=qwen3:8b`.</p>
+        <p className="mt-2">Restart the backend, then choose <span className="font-medium">Refresh models</span> here. Ollama also needs to be running on this computer.</p>
+      </div>}
       <label className="block text-sm font-medium">Survey questions
         <select aria-label="Survey questions" value={reusableRun ? reuseRunId : ""} disabled={busy} onChange={(e) => setReuseRunId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
           <option value="">Generate new questions</option>
           {runs.filter((run) => run.tasks > 0).map((run) => <option key={run.id} value={run.id}>Reuse run #{run.id}: {personas.find((p) => p.id === run.persona_id)?.name || "Persona"} / {run.model_label} ({run.tasks} tasks)</option>)}
         </select>
       </label>
-      <p className="text-xs leading-5 text-slate-500">Reuse a completed run to compare models on identical questions. Cloud models use your provider account; Ollama must be running with the selected model installed.</p>
+      <p className="text-xs leading-5 text-slate-500">Reuse a completed run to compare models on identical questions. Ollama must be running with the selected model installed.</p>
       {error && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
       {success && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{success}</p>}
       {busy && <p role="status" className="text-sm text-slate-600">Running {personas.find((p) => p.id === runningId)?.name} with {selectedModel?.label}. This can take a few minutes; keep this page open.</p>}

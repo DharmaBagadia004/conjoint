@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import axios from "axios";
 import { getPersonaColorMap } from "./dashboardUtils";
 import { consolidatePreferences, rankAttributes, rankPersonasByAttribute } from "./rankingUtils";
 import UtilityExportButton from "./UtilityExportButton";
 
 const percent = (value) => `${(value * 100).toFixed(1)}%`;
+const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
 
 function LevelExtremes({ levels, scoreKey = "utility" }) {
   if (!levels.length) return <p className="text-xs text-slate-500">No levels available</p>;
@@ -80,37 +82,191 @@ function rankItemsAscending(attributes) {
   return sorted.map((a) => ({ ...a, bottomRank: sorted.findIndex((b) => Math.abs(a.importance - b.importance) < 1e-10) + 1 }));
 }
 
-function ParallelCoordinates({ personas }) {
+function ParallelCoordinates({ personas, personasByModel = {}, surveyId, runs = [], personaDefinitions = [], modelOptions = [], initialModelId = "" }) {
   const [highlightedId, setHighlightedId] = useState("");
-  const colors = getPersonaColorMap(personas);
-  const attributes = consolidatePreferences(personas);
-  const width = Math.max(620, attributes.length * 150);
-  const height = 350;
-  const x = (index) => attributes.length === 1 ? width / 2 : 70 + index * (width - 140) / (attributes.length - 1);
-  const y = (importance) => 280 - importance * 240;
+  const [chartScalePercent, setChartScalePercent] = useState(45);
+  const [selectedAttributeIds, setSelectedAttributeIds] = useState(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [comparisonMode, setComparisonMode] = useState("personas");
+  const [personaRunView, setPersonaRunView] = useState("latest");
+  const [selectedPersonaRunIds, setSelectedPersonaRunIds] = useState([]);
+  const [runPickerOpen, setRunPickerOpen] = useState(false);
+  const runPickerRef = useRef(null);
+  const [comparisonModelId, setComparisonModelId] = useState("");
+  const [comparisonPersonaId, setComparisonPersonaId] = useState("");
+  const [runProfiles, setRunProfiles] = useState([]);
+  const [latestPersonaProfiles, setLatestPersonaProfiles] = useState([]);
+  const [runProfilesLoading, setRunProfilesLoading] = useState(false);
+  const personaOptions = useMemo(() => personas.map((persona) => ({ id: persona.sourcePersonaId, name: persona.name })), [personas]);
+  const effectiveModelId = comparisonModelId && comparisonModelId !== "__all__"
+    ? comparisonModelId : (initialModelId && initialModelId !== "synthetic" ? initialModelId : modelOptions.find((model) => model.id !== "synthetic")?.id || "");
+  const modelPersonas = personasByModel[effectiveModelId] || personas;
+  const attributePersonas = modelPersonas.length ? modelPersonas : personas;
+  const attributeIdentityKey = `${effectiveModelId}/${attributePersonas.map((persona) => persona.id).join("|")}`;
+  const allAttributes = useMemo(() => consolidatePreferences(attributePersonas), [attributeIdentityKey]);
+  const eligibleRuns = useMemo(() => comparisonMode === "runs" && comparisonModelId === "__all__"
+    ? runs : runs.filter((run) => run.model_id === effectiveModelId), [runs, effectiveModelId, comparisonMode, comparisonModelId]);
+  const selectedPersonaIds = new Set(personas.map((persona) => String(persona.sourcePersonaId)));
+  const selectablePersonaRuns = eligibleRuns.filter((run) => selectedPersonaIds.has(String(run.persona_id)));
+  const effectivePersonaId = comparisonPersonaId || String(personaOptions[0]?.id || "");
+  useEffect(() => {
+    if (!runPickerOpen) return undefined;
+    const closeOnOutsideClick = (event) => {
+      if (!runPickerRef.current?.contains(event.target)) setRunPickerOpen(false);
+    };
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") setRunPickerOpen(false);
+    };
+    document.addEventListener("mousedown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("mousedown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [runPickerOpen]);
+  const visibleAttributeIds = selectedAttributeIds ?? allAttributes.map((attribute) => attribute.id);
+  const attributes = allAttributes.filter((attribute) => visibleAttributeIds.includes(attribute.id));
+  const width = Math.max(680, attributes.length * 180);
+  const height = 420;
+  const plotTop = 48;
+  const plotBottom = height - 92;
+  const x = (index) => attributes.length === 1 ? width / 2 : 76 + index * (width - 152) / (attributes.length - 1);
+
+  useEffect(() => {
+    if (comparisonMode !== "runs" || !surveyId || !effectivePersonaId) {
+      setRunProfiles([]);
+      return undefined;
+    }
+    let active = true;
+    setRunProfilesLoading(true);
+    const personaRuns = eligibleRuns.filter((run) => String(run.persona_id) === effectivePersonaId);
+    Promise.all(personaRuns.map(async (run) => {
+      try {
+        const { data } = await axios.get(`${API_URL}/conjoint-surveys/${surveyId}/estimate`, {
+          params: { source: "llm", persona_id: run.persona_id, model_id: run.model_id, run_id: run.id },
+        });
+        const name = personaOptions.find((persona) => String(persona.id) === effectivePersonaId)?.name || `Persona ${effectivePersonaId}`;
+        return { id: `run-${run.id}`, name: `Run #${run.id}`, description: `${name} · ${run.tasks} tasks`,
+          attributes: allAttributes.map((attribute) => ({ ...attribute, importance: Number(data.importance?.[attribute.name] || 0) / 100 })) };
+      } catch { return null; }
+    })).then((profiles) => { if (active) setRunProfiles(profiles.filter(Boolean)); })
+      .finally(() => { if (active) setRunProfilesLoading(false); });
+    return () => { active = false; };
+  }, [comparisonMode, surveyId, effectivePersonaId, eligibleRuns, allAttributes, personaOptions]);
+
+  useEffect(() => {
+    if (comparisonMode !== "personas" || !["latest", "run"].includes(personaRunView) || !surveyId) {
+      setLatestPersonaProfiles([]);
+      return undefined;
+    }
+    let active = true;
+    const latestRuns = personaOptions.flatMap((persona) => {
+      const personaRuns = runs.filter((item) => item.model_id === effectiveModelId && String(item.persona_id) === String(persona.id));
+      const selectedRuns = personaRunView === "run"
+        ? personaRuns.filter((item) => selectedPersonaRunIds.includes(String(item.id)))
+        : personaRuns.slice(0, 1);
+      return selectedRuns.map((run) => ({ persona, run }));
+    });
+    Promise.all(latestRuns.map(async ({ persona, run }) => {
+      try {
+        const { data } = await axios.get(`${API_URL}/conjoint-surveys/${surveyId}/estimate`, {
+          params: { source: "llm", persona_id: run.persona_id, model_id: run.model_id, run_id: run.id },
+        });
+        return { id: `run-${run.id}`, name: persona.name, description: `Run #${run.id}`,
+          attributes: allAttributes.map((attribute) => ({ ...attribute, importance: Number(data.importance?.[attribute.name] || 0) / 100 })) };
+      } catch { return null; }
+    })).then((profiles) => { if (active) setLatestPersonaProfiles(profiles.filter(Boolean)); });
+    return () => { active = false; };
+  }, [comparisonMode, personaRunView, selectedPersonaRunIds, surveyId, effectiveModelId, runs, allAttributes, personaOptions]);
+
+  const chartPersonas = comparisonMode === "personas"
+    ? (["latest", "run"].includes(personaRunView) && latestPersonaProfiles.length ? latestPersonaProfiles : modelPersonas.filter((persona) => personas.some((selected) => selected.id === persona.id)))
+    : runProfiles;
+  const colors = getPersonaColorMap(chartPersonas);
+  const chartMax = Math.max(0, ...chartPersonas.flatMap((profile) => profile.attributes.map((attribute) => attribute.importance || 0)));
+  const chartScale = chartScalePercent / 100;
+  const chartStep = chartScale <= 0.2 ? 0.05 : chartScale <= 0.5 ? 0.1 : 0.25;
+  const chartTicks = Array.from({ length: Math.ceil(chartScale / chartStep) + 1 }, (_, index) => index * chartStep)
+    .filter((value) => value < chartScale - 1e-9).concat(chartScale);
+  const chartY = (value) => plotBottom - (value / chartScale) * (plotBottom - plotTop);
   return (
     <div className="space-y-5">
-      <div><h2 className="text-xl font-semibold text-slate-900">Parallel coordinates</h2><p className="mt-1 text-sm text-slate-500">Follow each persona across attribute axes. Every axis uses the same 0–100% importance scale.</p></div>
-      <div className="flex flex-wrap gap-2" role="group" aria-label="Highlight a persona">
-        {personas.map((p) => <button key={p.id} type="button" aria-pressed={highlightedId === p.id} onClick={() => setHighlightedId(highlightedId === p.id ? "" : p.id)} className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs ${highlightedId === p.id ? "border-slate-600 bg-slate-100" : "border-slate-200"}`}><span className="h-2 w-2 rounded-full" style={{ background: colors[p.id].stroke }} />{p.name}</button>)}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div><h2 className="text-xl font-semibold text-slate-900">Parallel coordinates</h2><p className="mt-1 text-sm text-slate-600">Compare persona feature importance and identify each profile’s strongest and weakest attributes. Scale: 0–{percent(chartScale)}.</p></div>
+        <div className="relative">
+          <button type="button" aria-expanded={settingsOpen} aria-controls="parallel-chart-settings" onClick={() => setSettingsOpen((open) => !open)} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            <span aria-hidden="true">⚙</span> Chart settings <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">{attributes.length}/{allAttributes.length}</span>
+          </button>
+          {settingsOpen && <div id="parallel-chart-settings" className="absolute right-0 z-20 mt-2 w-[min(22rem,calc(100vw-3rem))] rounded-xl border border-slate-200 bg-white p-4 shadow-xl">
+            <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold text-slate-900">Chart settings</h3><button type="button" onClick={() => setSettingsOpen(false)} aria-label="Close chart settings" className="rounded p-1 text-slate-500 hover:bg-slate-100">×</button></div>
+            <label className="mt-4 block text-xs font-semibold text-slate-700">Percentage scale <span className="font-normal text-slate-500">0–{chartScalePercent}%</span>
+              <input aria-label="Parallel coordinates percentage scale" type="range" min="5" max="100" step="5" value={chartScalePercent} onChange={(event) => setChartScalePercent(Number(event.target.value))} className="mt-3 w-full accent-indigo-600" />
+              <span className="mt-1 flex justify-between text-[11px] font-normal text-slate-500"><span>5%</span><span>100%</span></span>
+            </label>
+            <fieldset className="mt-4 border-t border-slate-100 pt-3">
+              <div className="mb-2 flex items-center justify-between gap-2"><legend className="text-xs font-semibold text-slate-700">Attributes to compare</legend><button type="button" className="text-xs font-medium text-indigo-700 hover:underline" onClick={() => setSelectedAttributeIds(allAttributes.map((attribute) => attribute.id))}>Select all</button></div>
+              <div className="max-h-52 space-y-1 overflow-y-auto">{allAttributes.map((attribute) => <label key={attribute.id} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-slate-700 hover:bg-slate-50"><input type="checkbox" checked={visibleAttributeIds.includes(attribute.id)} onChange={(event) => setSelectedAttributeIds((current) => { const selected = current ?? allAttributes.map((item) => item.id); if (!event.target.checked && selected.length <= 1) return selected; return event.target.checked ? [...selected, attribute.id] : selected.filter((id) => id !== attribute.id); })} className="rounded border-slate-400 text-indigo-600 focus:ring-indigo-500" />{attribute.name}</label>)}</div>
+            </fieldset>
+          </div>}
+        </div>
       </div>
-      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-slate-50 p-2">
-        <svg viewBox={`0 0 ${width} ${height}`} style={{ minWidth: width }} className="h-[350px] w-full" role="img" aria-label="Parallel coordinate chart of attribute importance by persona">
+      <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:grid-cols-3">
+        <label className="text-xs font-semibold text-slate-700">Compare
+          <select aria-label="Parallel comparison type" value={comparisonMode} onChange={(event) => { setComparisonMode(event.target.value); setHighlightedId(""); }} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"><option value="personas">Compare runs across personas</option><option value="runs">Compare one persona across runs</option></select>
+        </label>
+        <label className="text-xs font-semibold text-slate-700">Model
+          <select aria-label="Model for parallel comparison" value={comparisonModelId || effectiveModelId} onChange={(event) => setComparisonModelId(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">{comparisonMode === "runs" ? <option value="__all__">All models</option> : null}{modelOptions.filter((model) => model.id !== "synthetic").map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}</select>
+        </label>
+        {comparisonMode === "runs" ? <label className="text-xs font-semibold text-slate-700">Persona
+          <select aria-label="Persona for run comparison" value={effectivePersonaId} onChange={(event) => setComparisonPersonaId(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">{personaOptions.map((persona) => <option key={persona.id} value={persona.id}>{persona.name}</option>)}</select>
+        </label> : <label className="text-xs font-semibold text-slate-700">Run set
+        <select aria-label="Run set for persona comparison" value={personaRunView} onChange={(event) => setPersonaRunView(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"><option value="latest">Latest saved run for each persona</option><option value="run">Select saved runs</option><option value="combined">Combined results for each persona</option></select>
+        </label>}
+      </div>
+      {comparisonMode === "personas" && personaRunView === "run" && <div ref={runPickerRef} className="relative max-w-xl">
+        <span className="text-xs font-semibold text-slate-700">Saved runs</span>
+        <button type="button" aria-haspopup="listbox" aria-expanded={runPickerOpen} onClick={() => setRunPickerOpen((open) => !open)} className="mt-1 flex w-full items-center justify-between gap-3 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-left text-sm text-slate-700 shadow-sm hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500">
+          <span className="truncate">{selectedPersonaRunIds.length ? `${selectedPersonaRunIds.length} run${selectedPersonaRunIds.length === 1 ? "" : "s"} selected` : "Select runs to compare"}</span>
+          <span aria-hidden="true" className={`shrink-0 text-slate-500 transition-transform ${runPickerOpen ? "rotate-180" : ""}`}>⌄</span>
+        </button>
+        {runPickerOpen && <div role="listbox" aria-label="Saved runs to compare" aria-multiselectable="true" className="absolute left-0 top-full z-30 mt-1 max-h-64 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xl">
+          {selectablePersonaRuns.map((run) => {
+            const selected = selectedPersonaRunIds.includes(String(run.id));
+            return <button key={run.id} type="button" role="option" aria-selected={selected} onClick={() => setSelectedPersonaRunIds((current) => selected ? current.filter((id) => id !== String(run.id)) : [...current, String(run.id)])} className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm ${selected ? "bg-emerald-50 text-emerald-900" : "text-slate-700 hover:bg-slate-50"}`}>
+              <span aria-hidden="true" className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${selected ? "border-emerald-600 bg-emerald-600 text-white" : "border-slate-300 bg-white"}`}>{selected ? "✓" : ""}</span>
+              <span className="truncate">Run #{run.id} · {personaOptions.find((persona) => String(persona.id) === String(run.persona_id))?.name || "Persona"} · {run.tasks} tasks</span>
+            </button>;
+          })}
+          {!selectablePersonaRuns.length && <p className="p-3 text-sm text-slate-500">No saved runs are available for the selected personas and model.</p>}
+        </div>}
+      </div>}
+      {comparisonMode === "runs" && runProfilesLoading ? <p role="status" className="text-sm text-slate-500">Loading saved runs…</p> : null}
+      {comparisonMode === "runs" && !runProfilesLoading && runProfiles.length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 p-4 text-sm text-slate-600">No saved runs found for this persona and model. Run the persona with this model first.</p> : null}
+      <div className="flex flex-wrap gap-2" role="group" aria-label={comparisonMode === "runs" ? "Highlight a run" : "Highlight a persona"}>
+        {chartPersonas.map((p) => <button key={p.id} type="button" aria-pressed={highlightedId === p.id} onClick={() => setHighlightedId(highlightedId === p.id ? "" : p.id)} className={`flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition ${highlightedId === p.id ? "border-slate-800 bg-slate-900 text-white" : "border-slate-300 bg-white text-slate-800 hover:bg-slate-100"}`}><span className="h-2.5 w-2.5 rounded-full ring-1 ring-black/20" style={{ background: colors[p.id]?.stroke }} />{p.name}{comparisonMode === "runs" || personaRunView === "run" ? ` · ${p.description}` : ""}</button>)}
+      </div>
+      {attributes.length && chartPersonas.length ? <div className="overflow-x-auto rounded-xl border border-slate-300 bg-white p-3" tabIndex={0} role="region" aria-label="Parallel coordinates plot, scroll horizontally to see all attributes">
+        <svg viewBox={`0 0 ${width} ${height}`} style={{ minWidth: width, height }} className="w-full" role="img" aria-label="Parallel coordinate chart of attribute importance by persona">
           {attributes.map((a, index) => <g key={a.id}>
-            <line x1={x(index)} x2={x(index)} y1="40" y2="280" stroke="#cbd5e1" />
-            {[0, 0.25, 0.5, 0.75, 1].map((value) => <g key={value}><line x1={x(index) - 4} x2={x(index) + 4} y1={y(value)} y2={y(value)} stroke="#94a3b8" /><text x={x(index) - 8} y={y(value) + 4} textAnchor="end" fontSize="10" fill="#64748b">{value * 100}%</text></g>)}
-            <text x={x(index)} y="310" textAnchor="middle" fontSize="12" fill="#334155">{a.name}</text>
+            <line x1={x(index)} x2={x(index)} y1={plotTop} y2={plotBottom} stroke="#64748b" strokeWidth="1.5" />
+            {chartTicks.map((value) => <g key={value}><line x1={x(index) - 5} x2={x(index) + 5} y1={chartY(value)} y2={chartY(value)} stroke="#475569" strokeWidth="1.5" /><text x={x(index) - 10} y={chartY(value) + 4} textAnchor="end" fontSize="11" fontWeight="600" fill="#334155">{percent(value)}</text></g>)}
+            <text x={x(index)} y={plotBottom + 30} textAnchor="middle" fontSize="13" fontWeight="700" fill="#0f172a">{a.name}</text>
           </g>)}
-          {personas.map((p, index) => {
-            const points = attributes.map((a, i) => { const entry = p.attributes.find((item) => item.id === a.id); return entry ? { x: x(i), y: y(entry.importance), attribute: entry } : null; });
-            return <g key={p.id} opacity={highlightedId && highlightedId !== p.id ? 0.15 : 1}>
-              <path d={points.map((point, i) => point ? `${i === 0 || !points[i - 1] ? "M" : "L"}${point.x},${point.y}` : "").join(" ")} fill="none" stroke={colors[p.id].stroke} strokeWidth="3" strokeDasharray={index ? `${10 - index * 2} 3` : undefined} />
-              {points.filter(Boolean).map((point) => <circle key={point.attribute.id} cx={point.x} cy={point.y} r="5" fill={colors[p.id].stroke} stroke="white" strokeWidth="2"><title>{p.name}: {point.attribute.name} {percent(point.attribute.importance)}</title></circle>)}
+          {chartPersonas.map((p, index) => {
+            const points = attributes.map((a, i) => { const entry = p.attributes.find((item) => item.id === a.id); return entry ? { x: x(i), y: chartY(entry.importance), attribute: entry } : null; });
+            const emphasized = !highlightedId || highlightedId === p.id;
+            return <g key={p.id} opacity={emphasized ? 1 : 0.12}>
+              <path d={points.map((point, i) => point ? `${i === 0 || !points[i - 1] ? "M" : "L"}${point.x},${point.y}` : "").join(" ")} fill="none" stroke={colors[p.id].stroke} strokeWidth={highlightedId === p.id ? 5 : 3.5} strokeLinecap="round" strokeLinejoin="round" strokeDasharray={index % 2 ? "9 5" : undefined} vectorEffect="non-scaling-stroke" />
+              {points.filter(Boolean).map((point) => <circle key={point.attribute.id} cx={point.x} cy={point.y} r={highlightedId === p.id ? 7 : 5.5} fill={colors[p.id].stroke} stroke="white" strokeWidth="2.5"><title>{p.name}: {point.attribute.name} {percent(point.attribute.importance)}</title></circle>)}
             </g>;
           })}
         </svg>
-      </div>
-      <details className="text-sm text-slate-600"><summary className="cursor-pointer font-medium">View exact values</summary><div className="mt-3 overflow-x-auto"><table className="w-full text-left text-xs"><caption className="sr-only">Attribute importance by persona</caption><thead><tr><th className="p-2">Attribute</th>{personas.map((p) => <th key={p.id} className="p-2">{p.name}</th>)}</tr></thead><tbody>{attributes.map((a) => <tr key={a.id}><th className="p-2">{a.name}</th>{personas.map((p) => { const entry = p.attributes.find((item) => item.id === a.id); return <td key={p.id} className="p-2">{entry ? percent(entry.importance) : "Not available"}</td>; })}</tr>)}</tbody></table></div></details>
+      </div> : <p className="rounded-xl border border-dashed border-slate-300 p-5 text-sm text-slate-600">Select at least one attribute to display the comparison.</p>}
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{chartPersonas.map((profile) => {
+        const ranked = attributes.map((attribute) => ({ name: attribute.name, importance: profile.attributes.find((item) => item.id === attribute.id)?.importance ?? 0 })).sort((a, b) => b.importance - a.importance);
+        return <div key={profile.id} className="rounded-lg border border-slate-200 bg-white p-3 text-xs"><p className="font-semibold text-slate-900">{profile.name}{profile.description ? ` · ${profile.description}` : ""}</p><p className="mt-1 text-slate-600"><span className="font-medium text-emerald-800">Most important:</span> {ranked[0]?.name || "—"} {ranked[0] ? `(${percent(ranked[0].importance)})` : ""}</p><p className="mt-1 text-slate-600"><span className="font-medium text-rose-800">Least important:</span> {ranked.at(-1)?.name || "—"} {ranked.length ? `(${percent(ranked.at(-1).importance)})` : ""}</p></div>;
+      })}</div>
+      <details className="text-sm text-slate-600"><summary className="cursor-pointer font-medium">View exact values</summary><div className="mt-3 overflow-x-auto"><table className="w-full text-left text-xs"><caption className="sr-only">Attribute importance by persona or run</caption><thead><tr><th className="p-2">Attribute</th>{chartPersonas.map((p) => <th key={p.id} className="p-2">{p.name}{p.description ? ` · ${p.description}` : ""}</th>)}</tr></thead><tbody>{attributes.map((a) => <tr key={a.id}><th className="p-2">{a.name}</th>{chartPersonas.map((p) => { const entry = p.attributes.find((item) => item.id === a.id); return <td key={p.id} className="p-2">{entry ? percent(entry.importance) : "Not available"}</td>; })}</tr>)}</tbody></table></div></details>
     </div>
   );
 }
@@ -163,12 +319,12 @@ function RankComparisonPlot({ personas }) {
   );
 }
 
-export default function PreferenceInsights({ view, personas }) {
+export default function PreferenceInsights({ view, personas, ...parallelProps }) {
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
       {view === "highlights" && <PersonaHighlights personas={personas} />}
       {view === "product" && <ProductView personas={personas} />}
-      {view === "parallel" && <ParallelCoordinates personas={personas} />}
+      {view === "parallel" && <ParallelCoordinates personas={personas} {...parallelProps} />}
       {view === "ranks" && <RankComparisonPlot personas={personas} />}
     </section>
   );

@@ -1,4 +1,5 @@
 import os
+from dotenv import load_dotenv
 from flask import Flask
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import NoSuchTableError
@@ -60,6 +61,12 @@ def _ensure_conjoint_archive_column(app):
             )
 
 def create_app(config_object=Config):
+    # Load provider settings from conjoint-backend/.env regardless of the
+    # directory from which Flask was launched. Do not override environment
+    # variables supplied by the shell or hosting environment.
+    backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    load_dotenv(os.path.join(backend_dir, ".env"), override=False)
+
     app = Flask(__name__, instance_relative_config=True)
     app.config.from_object(config_object)
     CORS(app)

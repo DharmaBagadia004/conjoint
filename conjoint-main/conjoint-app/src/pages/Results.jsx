@@ -15,6 +15,7 @@ import {
 } from "recharts";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+const ACTIVE_MODEL_IDS = new Set(["openai:gpt-6-luna", "ollama:qwen3:8b"]);
 
 const shortenLabel = (value, max = 28) => {
   if (!value) return "";
@@ -37,6 +38,7 @@ function Results() {
   const personaFilter = searchParams.get("persona_id") || "";
   const modelFilter = searchParams.get("model_id") || "";
   const runFilter = searchParams.get("run_id") || "";
+  const activeModelRuns = runs.filter((run) => ACTIVE_MODEL_IDS.has(run.model_id));
 
   useEffect(() => {
     let active = true;
@@ -87,7 +89,7 @@ function Results() {
     }
 
     if (nextSource === "llm") {
-      const model = nextModel || runs[0]?.model_id;
+      const model = nextModel || activeModelRuns[0]?.model_id;
       if (model) params.set("model_id", model);
       if (nextRun) params.set("run_id", nextRun);
     }
@@ -141,13 +143,13 @@ function Results() {
             <label className="text-sm text-gray-600">Model
               <select aria-label="Results model" value={modelFilter} onChange={(event) => updateFilters("llm", personaFilter, event.target.value)} className="mt-1 block rounded-lg border border-gray-300 px-3 py-2">
                 {!modelFilter && <option value="">All models (pooled)</option>}
-                {[...new Map(runs.map((run) => [run.model_id, run.model_label])).entries()].map(([modelId, label]) => <option key={modelId} value={modelId}>{label}</option>)}
+                {[...new Map(activeModelRuns.map((run) => [run.model_id, run.model_label])).entries()].map(([modelId, label]) => <option key={modelId} value={modelId}>{label}</option>)}
               </select>
             </label>
             <label className="text-sm text-gray-600">Run
               <select aria-label="Results run" value={runFilter} onChange={(event) => updateFilters("llm", personaFilter, modelFilter, event.target.value)} className="mt-1 block rounded-lg border border-gray-300 px-3 py-2">
                 <option value="">All matching runs</option>
-                {runs.filter((run) => (!modelFilter || run.model_id === modelFilter) && (!personaFilter || String(run.persona_id) === personaFilter)).map((run) => <option key={run.id} value={run.id}>Run #{run.id} / {run.tasks} tasks</option>)}
+                {activeModelRuns.filter((run) => (!modelFilter || run.model_id === modelFilter) && (!personaFilter || String(run.persona_id) === personaFilter)).map((run) => <option key={run.id} value={run.id}>Run #{run.id} / {run.tasks} tasks</option>)}
               </select>
             </label>
           </>}

@@ -17,7 +17,7 @@ def available_models():
     models = []
     for provider, (label, _, key_env) in PROVIDERS.items():
         prefix = provider.upper()
-        default = os.getenv(f"{prefix}_MODEL", "gpt-4o-mini" if provider == "openai" else "")
+        default = os.getenv(f"{prefix}_MODEL", "gpt-6-luna" if provider == "openai" else "")
         names = os.getenv(f"{prefix}_MODELS", default).split(",")
         for name in dict.fromkeys(name.strip() for name in names if name.strip()):
             if len(name) > 255:
@@ -90,6 +90,8 @@ def call_choice(survey, persona, task_number, option_a, option_b, model):
         payload = {"model": model["model"], "messages": [
             {"role": "system", "content": system}, {"role": "user", "content": prompt},
         ]}
+        if provider == "openai" and model["model"] == "gpt-6-luna":
+            payload["reasoning_effort"] = "none"
     req = request.Request(endpoint, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
     try:
         with request.urlopen(req, timeout=120) as response:

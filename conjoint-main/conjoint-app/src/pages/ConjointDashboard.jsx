@@ -20,6 +20,7 @@ const MAX_COMPARISON_PERSONAS = 5;
 
 const SINGLE_SECTIONS = [
   { id: "highlights", label: "Persona highlights", description: "Top attributes & preferred levels" },
+  { id: "parallel", label: "Compare runs", description: "One persona across saved runs" },
   { id: "levels", label: "Level preferences", description: "One attribute at a time" },
 ];
 
@@ -50,6 +51,7 @@ function toDashboardPersona(id, name, description, survey, analysis) {
     description,
     respondents: analysis.respondents,
     tasksAnalyzed: analysis.tasks_analyzed,
+    configurations: analysis.configurations,
     attributes: survey.attributes.map((attribute) => ({
       id: String(attribute.id),
       name: attribute.name,
@@ -243,7 +245,7 @@ function ConjointDashboard() {
   const sectionIndex = sections.findIndex((section) => section.id === activeSectionId);
   const onPreviousView = sectionIndex > 0 ? () => setActiveSectionId(sections[sectionIndex - 1].id) : undefined;
   const onNextView = sectionIndex < sections.length - 1 ? () => setActiveSectionId(sections[sectionIndex + 1].id) : undefined;
-  const insightPersonas = mode === "single" ? [activePersona].filter(Boolean) : selectedPersonas;
+  const insightPersonas = mode === "single" ? [activeSectionId === "parallel" ? pooledPersona : activePersona].filter(Boolean) : selectedPersonas;
   const resetView = (dataset, nextMode) => {
     setSelectedRunId("");
     setRunResult(null);
@@ -499,7 +501,7 @@ function ConjointDashboard() {
           </label>
           <button type="button" onClick={() => navigate(`/personas/${selectedDataset.surveyId}`)} className="text-sm font-medium text-indigo-700 underline">Manage personas</button>
         </div>
-        {mode === "single" && activeModelId !== "synthetic" && pooledPersona ? (
+        {mode === "single" && activeSectionId !== "parallel" && activeModelId !== "synthetic" && pooledPersona ? (
           <div className="flex flex-wrap items-end gap-3">
             <label className="text-sm font-semibold text-slate-800">Results run
               <select aria-label="Results run" value={activeRun ? String(activeRun.id) : ""}
@@ -535,8 +537,8 @@ function ConjointDashboard() {
             <p className="text-xs text-slate-500" aria-live="polite">View {sectionIndex + 1} of {sections.length} &middot; {sections[sectionIndex].label}</p>
           </div>
           {personaTestMessage ? <p role="status" className={`rounded-lg px-3 py-2 text-sm ${personaTestMessage.startsWith("Test completed") ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-800"}`}>{personaTestMessage}</p> : null}
-          {runLoading ? <EmptyState title="Loading run" message={`Loading run #${activeRun.id}.`} />
-          : runError ? <div role="alert"><EmptyState title="Run unavailable" message={runError} /></div>
+          {runLoading && activeSectionId !== "parallel" ? <EmptyState title="Loading run" message={`Loading run #${activeRun.id}.`} />
+          : runError && activeSectionId !== "parallel" ? <div role="alert"><EmptyState title="Run unavailable" message={runError} /></div>
           : selectedDataset.personas.length === 0 ? (
             <div className="rounded-3xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center shadow-sm">
               <h3 className="text-lg font-semibold text-slate-900">No response analysis yet</h3>
@@ -569,7 +571,7 @@ function ConjointDashboard() {
               <PreferenceInsights key={selectedDataset.id} view={activeSectionId} personas={insightPersonas}
                 surveyId={selectedDataset.surveyId} runs={selectedDataset.runs}
                 personaDefinitions={selectedDataset.personaDefinitions} modelOptions={selectedDataset.modelOptions}
-                personasByModel={selectedDataset.personasByModel} initialModelId={activeModelId} />
+                personasByModel={selectedDataset.personasByModel} initialModelId={activeModelId} singlePersonaMode={mode === "single"} />
             </PlotNavigation>
           )}
         </div>

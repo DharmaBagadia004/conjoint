@@ -62,6 +62,14 @@ def parse_choice(content):
 
 def call_choice(survey, persona, task_number, option_a, option_b, model):
     provider = model["provider"]
+    timeout = 120
+    if provider == "ollama":
+        try:
+            timeout = int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "120"))
+        except ValueError as exc:
+            raise ValueError("OLLAMA_TIMEOUT_SECONDS must be an integer between 1 and 1800.") from exc
+        if not 1 <= timeout <= 1800:
+            raise ValueError("OLLAMA_TIMEOUT_SECONDS must be between 1 and 1800.")
     _, default_base, key_env = PROVIDERS[provider]
     base = os.getenv(f"{provider.upper()}_API_BASE", default_base).rstrip("/")
     api_key = os.getenv(key_env, "").strip()
@@ -92,14 +100,20 @@ def call_choice(survey, persona, task_number, option_a, option_b, model):
         ]}
         if provider == "openai" and model["model"] == "gpt-6-luna":
             payload["reasoning_effort"] = "none"
+        if provider == "ollama":
+            effort = os.getenv("OLLAMA_REASONING_EFFORT", "").strip()
+            if effort:
+                payload["reasoning_effort"] = effort
     req = request.Request(endpoint, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
     try:
-        with request.urlopen(req, timeout=120) as response:
+        with request.urlopen(req, timeout=timeout) as response:
             result = json.loads(response.read().decode("utf-8"))
     except error.HTTPError as exc:
         # Provider bodies may include request data; do not expose them to the browser.
         raise RuntimeError(f"{model['label']} request failed (HTTP {exc.code}). Check model access, credentials and provider limits.") from exc
-    except (error.URLError, TimeoutError, OSError) as exc:
+    except TimeoutError as exc:
+        raise RuntimeError(f"{model['label']} timed out after {timeout} seconds. The model may still be loading or generating. For local models, try OLLAMA_REASONING_EFFORT=none or increase OLLAMA_TIMEOUT_SECONDS.") from exc
+    except (error.URLError, OSError) as exc:
         raise RuntimeError(f"Could not reach {model['label']}. Check the provider connection; for Ollama, ensure the server and model are running.") from exc
     except (ValueError, UnicodeError) as exc:
         raise RuntimeError("The provider returned an unreadable response.") from exc

@@ -1,3 +1,5 @@
+from itertools import product
+import hashlib
 import csv
 import io
 import json
@@ -809,6 +811,10 @@ def list_persona_runs(survey_id):
         "provider": run.llm_provider, "model": run.llm_model,
         "model_label": f"{run.llm_provider} / {run.llm_model}" if run.llm_model else "Legacy (model unknown)",
         "created_at": run.created_at.isoformat() if run.created_at else None, "tasks": count,
+        "question_set_id": hashlib.sha256(json.dumps([
+            [choice.option_a, choice.option_b]
+            for choice in sorted(run.choices, key=lambda choice: choice.task_number)
+        ], sort_keys=True, separators=(",", ":")).encode()).hexdigest() if count else None,
     } for run, count in rows])
 
 
@@ -1254,6 +1260,41 @@ def submit_conjoint_response(survey_id):
     }), 201
 
 
+def _configuration_extremes(survey, attributes, utilities, limit=50000):
+    pairs = _normalize_prohibited_pairs(attributes, (survey.design_config or {}).get("prohibited_pairs", []))
+    formula = _build_price_formula(survey, attributes)
+    price = _find_price_attribute(attributes)
+    if formula and price and any(price.id in (p["attribute_a"], p["attribute_b"]) for p in pairs):
+        formula = None
+    independent = [a for a in attributes if not formula or a.name != formula["price_attribute"]]
+    count = 1
+    for a in independent:
+        count *= len(a.levels)
+    if count > limit:
+        return {"unavailable_reason": f"Exact configuration search exceeds {limit:,} combinations.", "best": None, "worst": None}
+    best = worst = None
+    best_ties = worst_ties = valid = 0
+    for levels in product(*(a.levels for a in independent)):
+        profile = {a.name: level.value for a, level in zip(independent, levels)}
+        if formula:
+            profile[formula["price_attribute"]] = _compute_price_from_formula(profile, formula)
+        if any(profile.get(p["attribute_a_name"]) == p["level_a_value"] and profile.get(p["attribute_b_name"]) == p["level_b_value"] for p in pairs):
+            continue
+        valid += 1
+        score = round(sum(utilities.get(f"{name}: {value}", 0) for name, value in profile.items()), 8)
+        candidate = {"levels": profile, "score": score}
+        if best is None or score > best["score"]:
+            best, best_ties = candidate, 1
+        elif score == best["score"]:
+            best_ties += 1
+        if worst is None or score < worst["score"]:
+            worst, worst_ties = candidate, 1
+        elif score == worst["score"]:
+            worst_ties += 1
+    return {"best": best, "worst": worst, "best_ties": best_ties, "worst_ties": worst_ties,
+            "valid_configurations": valid, "unavailable_reason": "" if valid else "No valid configurations."}
+
+
 @bp.route("/conjoint-surveys/<int:survey_id>/estimate", methods=["GET"])
 def estimate_conjoint_survey(survey_id):
     survey = ConjointSurvey.query.get_or_404(survey_id)
@@ -1428,6 +1469,7 @@ def estimate_conjoint_survey(survey_id):
         "survey_id": survey.id,
         "respondents": respondent_query.count(),
         "tasks_analyzed": len(choices),
+        "configurations": _configuration_extremes(survey, attributes, utilities),
         "importance": importance,
         "utilities": utilities,
         "level_choice_rate": level_choice_rate,

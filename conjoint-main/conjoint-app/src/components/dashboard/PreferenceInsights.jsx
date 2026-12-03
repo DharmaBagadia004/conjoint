@@ -1,6 +1,8 @@
+import ObservedConfigurations from "./ObservedConfigurations";
+import { summarizeAttributes } from "./summaryStatistics";
+import { getRunColorMap, selectPersonaRuns } from "./runComparisonUtils";
 import { useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
-import { getPersonaColorMap } from "./dashboardUtils";
 import { consolidatePreferences, rankAttributes, rankPersonasByAttribute } from "./rankingUtils";
 import UtilityExportButton from "./UtilityExportButton";
 
@@ -85,18 +87,19 @@ function rankItemsAscending(attributes) {
 function ParallelCoordinates({ personas, personasByModel = {}, surveyId, runs = [], personaDefinitions = [], modelOptions = [], initialModelId = "", singlePersonaMode = false }) {
   const [highlightedId, setHighlightedId] = useState("");
   const [featureView, setFeatureView] = useState("importance");
+  const [summaryLayers, setSummaryLayers] = useState({ mean: true, median: false, sd: false });
   const [chartScalePercent, setChartScalePercent] = useState(45);
   const [selectedAttributeIds, setSelectedAttributeIds] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [comparisonMode, setComparisonMode] = useState(singlePersonaMode ? "runs" : "personas");
-  const [personaRunView, setPersonaRunView] = useState("latest");
+  const [personaRunView, setPersonaRunView] = useState("all");
   const [selectedPersonaRunIds, setSelectedPersonaRunIds] = useState([]);
   const [runPickerOpen, setRunPickerOpen] = useState(false);
   const runPickerRef = useRef(null);
   const [comparisonModelId, setComparisonModelId] = useState("");
   const [comparisonPersonaId, setComparisonPersonaId] = useState("");
   const [runResult, setRunResult] = useState(null);
-  const [latestPersonaProfiles, setLatestPersonaProfiles] = useState([]);
+  const [personaRunResult, setPersonaRunResult] = useState(null);
 
   const personaOptions = useMemo(() => personas.map((persona) => ({ id: persona.sourcePersonaId, name: persona.name })), [personas]);
   const effectiveModelId = comparisonModelId && comparisonModelId !== "__all__"
@@ -145,7 +148,7 @@ function ParallelCoordinates({ personas, personasByModel = {}, surveyId, runs = 
       const { data } = await axios.get(`${API_URL}/conjoint-surveys/${surveyId}/estimate`, {
         params: { source: "llm", persona_id: run.persona_id, model_id: run.model_id, run_id: run.id },
       });
-      return { configurations: data.configurations, id: `run-${run.id}`, name: `Run #${run.id}`,
+      return { observedConfigurations: data.observed_configurations, configurations: data.configurations, sourcePersonaId: run.persona_id, modelId: run.model_id, id: `run-${run.id}`, name: `Run #${run.id}`,
         description: `${run.model_label || run.model_id} / ${data.tasks_analyzed} tasks`,
         attributes: allAttributes.filter((attribute) => Number.isFinite(data.importance?.[attribute.name]))
           .map((attribute) => ({ ...attribute, importance: data.importance[attribute.name] / 100 })) };
@@ -158,29 +161,31 @@ function ParallelCoordinates({ personas, personasByModel = {}, surveyId, runs = 
     return () => { active = false; };
   }, [comparisonMode, surveyId, effectivePersonaId, runs, includeAllModels, effectiveModelId, allAttributes, runRequestKey]);
 
+  const personaRuns = selectPersonaRuns(runs, personaOptions, effectiveModelId, personaRunView, selectedPersonaRunIds);
+  const personaRunKey = JSON.stringify([surveyId, effectiveModelId, personaRunView, personaRuns.map(({ run }) => run.id), allAttributes.map((attribute) => attribute.id)]);
+  const personaProfilesLoading = comparisonMode === "personas" && personaRunView !== "combined" && personaRunResult?.key !== personaRunKey;
+  const personaProfiles = personaRunResult?.key === personaRunKey ? personaRunResult.profiles : [];
+  const failedPersonaRunIds = personaRunResult?.key === personaRunKey ? personaRunResult.failedIds : [];
+
   useEffect(() => {
-    if (comparisonMode !== "personas" || !["latest", "run"].includes(personaRunView) || !surveyId) {
-      return undefined;
-    }
+    if (comparisonMode !== "personas" || personaRunView === "combined" || !surveyId) return undefined;
     let active = true;
-    const latestRuns = personaOptions.flatMap((persona) => {
-      const personaRuns = runs.filter((item) => item.model_id === effectiveModelId && String(item.persona_id) === String(persona.id));
-      const selectedRuns = personaRunView === "run"
-        ? personaRuns.filter((item) => selectedPersonaRunIds.includes(String(item.id)))
-        : personaRuns.slice(0, 1);
-      return selectedRuns.map((run) => ({ persona, run }));
+    const selectedRuns = selectPersonaRuns(runs, personaOptions, effectiveModelId, personaRunView, selectedPersonaRunIds);
+    Promise.allSettled(selectedRuns.map(async ({ persona, run }) => {
+      const { data } = await axios.get(`${API_URL}/conjoint-surveys/${surveyId}/estimate`, {
+        params: { source: "llm", persona_id: run.persona_id, model_id: run.model_id, run_id: run.id },
+      });
+      return { observedConfigurations: data.observed_configurations, configurations: data.configurations, sourcePersonaId: run.persona_id, modelId: run.model_id, id: `run-${run.id}`, name: persona.name, description: `Run #${run.id}`,
+        attributes: allAttributes.filter((attribute) => Number.isFinite(data.importance?.[attribute.name]))
+          .map((attribute) => ({ ...attribute, importance: data.importance[attribute.name] / 100 })) };
+    })).then((results) => {
+      if (active) setPersonaRunResult({ key: personaRunKey,
+        profiles: results.filter((result) => result.status === "fulfilled").map((result) => result.value),
+        failedIds: results.flatMap((result, index) => result.status === "rejected" ? [selectedRuns[index].run.id] : []),
+      });
     });
-    Promise.all(latestRuns.map(async ({ persona, run }) => {
-      try {
-        const { data } = await axios.get(`${API_URL}/conjoint-surveys/${surveyId}/estimate`, {
-          params: { source: "llm", persona_id: run.persona_id, model_id: run.model_id, run_id: run.id },
-        });
-        return { configurations: data.configurations, id: `run-${run.id}`, name: persona.name, description: `Run #${run.id}`,
-          attributes: allAttributes.map((attribute) => ({ ...attribute, importance: Number(data.importance?.[attribute.name] || 0) / 100 })) };
-      } catch { return null; }
-    })).then((profiles) => { if (active) setLatestPersonaProfiles(profiles.filter(Boolean)); });
     return () => { active = false; };
-  }, [comparisonMode, personaRunView, selectedPersonaRunIds, surveyId, effectiveModelId, runs, allAttributes, personaOptions]);
+  }, [comparisonMode, personaRunView, selectedPersonaRunIds, surveyId, effectiveModelId, runs, allAttributes, personaOptions, personaRunKey]);
 
   const [anchorRunId, setAnchorRunId] = useState("");
   const [questionResult, setQuestionResult] = useState(null);
@@ -200,17 +205,20 @@ function ParallelCoordinates({ personas, personasByModel = {}, surveyId, runs = 
     let active = true;
     Promise.allSettled(JSON.parse(matchingRunsJson).map(async ({ run, persona }) => {
       const { data } = await axios.get(`${API_URL}/conjoint-surveys/${surveyId}/estimate`, { params: { source: "llm", persona_id: persona.id, model_id: run.model_id, run_id: run.id } });
-      return { configurations: data.configurations, id: `run-${run.id}`, name: persona.name, description: `Run #${run.id}`,
+      return { observedConfigurations: data.observed_configurations, configurations: data.configurations, sourcePersonaId: run.persona_id, modelId: run.model_id, id: `run-${run.id}`, name: persona.name, description: `Run #${run.id}`,
         attributes: allAttributes.filter((a) => Number.isFinite(data.importance?.[a.name])).map((a) => ({ ...a, importance: data.importance[a.name] / 100 })) };
     })).then((results) => { if (active) setQuestionResult({ key: questionKey, profiles: results.filter((r) => r.status === "fulfilled").map((r) => r.value), failed: results.filter((r) => r.status === "rejected").length }); });
     return () => { active = false; };
   }, [comparisonMode, matchingRunsJson, surveyId, allAttributes, questionKey]);
   const chartPersonas = comparisonMode === "questions" ? (questionResult?.key === questionKey ? questionResult.profiles : []) : comparisonMode === "personas"
-    ? (["latest", "run"].includes(personaRunView) && latestPersonaProfiles.length ? latestPersonaProfiles : modelPersonas.filter((persona) => personas.some((selected) => selected.id === persona.id)))
+    ? (personaRunView === "combined" ? modelPersonas.filter((persona) => personas.some((selected) => selected.id === persona.id)) : personaProfiles)
     : runProfiles;
-  const colors = getPersonaColorMap(chartPersonas);
-  const chartMax = Math.max(0, ...chartPersonas.flatMap((profile) => profile.attributes.map((attribute) => attribute.importance || 0)));
-  const chartScale = comparisonMode !== "personas" ? Math.max(chartScalePercent / 100, Math.ceil(chartMax * 20) / 20) : chartScalePercent / 100;
+  const colorProfiles = chartPersonas.map((profile) => ({ ...profile, modelId: profile.modelId ?? effectiveModelId }));
+  const colors = getRunColorMap(colorProfiles, runs.map((run) => ({ sourcePersonaId: run.persona_id, modelId: run.model_id })));
+  const statistics = summarizeAttributes(attributes, chartPersonas);
+  const bandMax = summaryLayers.sd ? Math.max(0, ...statistics.filter((s) => s.sd !== null).map((s) => Math.min(1, s.mean + s.sd))) : 0;
+  const chartMax = Math.max(bandMax, 0, ...chartPersonas.flatMap((profile) => profile.attributes.map((attribute) => attribute.importance || 0)));
+  const chartScale = Math.max(chartScalePercent / 100, Math.ceil(chartMax * 20) / 20);
   const chartStep = chartScale <= 0.2 ? 0.05 : chartScale <= 0.5 ? 0.1 : 0.25;
   const chartTicks = Array.from({ length: Math.ceil(chartScale / chartStep) + 1 }, (_, index) => index * chartStep)
     .filter((value) => value < chartScale - 1e-9).concat(chartScale);
@@ -250,7 +258,7 @@ function ParallelCoordinates({ personas, personasByModel = {}, surveyId, runs = 
           </select></label> : comparisonMode === "runs" ? <label className="text-xs font-semibold text-slate-700">Persona
           <select aria-label="Persona for run comparison" value={effectivePersonaId} onChange={(event) => setComparisonPersonaId(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">{personaOptions.map((persona) => <option key={persona.id} value={persona.id}>{persona.name}</option>)}</select>
         </label> : <label className="text-xs font-semibold text-slate-700">Run set
-        <select aria-label="Run set for persona comparison" value={personaRunView} onChange={(event) => setPersonaRunView(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"><option value="latest">Latest saved run for each persona</option><option value="run">Select saved runs</option><option value="combined">Combined results for each persona</option></select>
+        <select aria-label="Run set for persona comparison" value={personaRunView} onChange={(event) => setPersonaRunView(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"><option value="all">All saved runs (separate lines)</option><option value="latest">Latest saved run for each persona</option><option value="run">Select saved runs</option><option value="combined">Combined results for each persona</option></select>
         </label>}
       </div>
       {comparisonMode === "personas" && personaRunView === "run" && <div ref={runPickerRef} className="relative max-w-xl">
@@ -270,6 +278,14 @@ function ParallelCoordinates({ personas, personasByModel = {}, surveyId, runs = 
           {!selectablePersonaRuns.length && <p className="p-3 text-sm text-slate-500">No saved runs are available for the selected personas and model.</p>}
         </div>}
       </div>}
+      {comparisonMode === "personas" && personaRunView !== "combined" && <div className="space-y-2 text-sm text-slate-600">
+        <p>Each line is one saved run for the selected personas and model. Runs are not combined. Different question sets can affect the comparison.</p>
+        {personaProfilesLoading ? <p role="status">Loading saved runs...</p> : <>
+          <p>{personaProfiles.length} saved runs displayed.</p>
+          {failedPersonaRunIds.length > 0 && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-800">Could not load runs {failedPersonaRunIds.map((id) => `#${id}`).join(", ")}. These runs are excluded; reload to retry. No combined results are substituted.</p>}
+          {!personaRuns.length && <p>{personaRunView === "run" ? "Select saved runs above to compare." : "No saved runs found for the selected personas and model."}</p>}
+        </>}
+      </div>}
       {comparisonMode === "questions" && <div className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">
         <p>The reference run fixes the questions, their order, and A/B positions. All study personas are included when they have a matching run for this model. For repeated matches, the newest run is used; the reference run itself is kept.</p>
         {anchorRun && <p className="mt-2">No matching run: {personaDefinitions.filter((p) => !matchingRuns.some(({ persona }) => persona.id === p.id)).map((p) => p.name).join(", ") || "None"}. Use Reuse run in the survey runner to collect matching responses.</p>}
@@ -283,10 +299,10 @@ function ParallelCoordinates({ personas, personasByModel = {}, surveyId, runs = 
       {comparisonMode === "runs" && !runProfilesLoading && runProfiles.length === 0 && failedRunIds.length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 p-4 text-sm text-slate-600">No saved runs found for this persona and model. Run the persona with this model first.</p> : null}
       <label className="flex flex-col items-start gap-2 text-sm font-semibold text-slate-800">Feature
         <select aria-label="Comparison feature" value={featureView} onChange={(event) => setFeatureView(event.target.value)} className="max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2">
-          <option value="importance">Feature importance</option><option value="best">Best configuration</option><option value="worst">Worst configuration</option>
+          <option value="observed">Most / least chosen configurations</option><option value="importance">Feature importance</option><option value="best">Best configuration</option><option value="worst">Worst configuration</option>
         </select>
       </label>
-      {featureView !== "importance" ? <div className="space-y-3">
+      {featureView === "observed" ? <ObservedConfigurations profiles={chartPersonas} /> : featureView !== "importance" ? <div className="space-y-3">
         <p className="text-sm text-slate-600">Complete valid products ranked by summed estimated level utilities. Pricing rules and prohibited combinations are respected. These are model-based estimates, not purchase probabilities. Scores should not be compared across runs. One configuration is shown when tied.</p>
         {!chartPersonas.length && <p className="text-sm text-slate-500">Select available results above to view configurations.</p>}
         <div className="grid gap-3 lg:grid-cols-2">{chartPersonas.map((profile) => {
@@ -299,11 +315,26 @@ function ParallelCoordinates({ personas, personasByModel = {}, surveyId, runs = 
           </section>;
         })}</div>
       </div> : <>
+      <fieldset className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+        <legend className="px-1 text-sm font-semibold text-slate-800">Summary statistics</legend>
+        <div className="flex flex-wrap gap-4">{[["mean", "Mean (black solid)"], ["median", "Median (purple dashed)"], ["sd", "Mean ?1 standard deviation (shaded)"]].map(([key, label]) => <label key={key} className="flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={summaryLayers[key]} onChange={(event) => setSummaryLayers((current) => ({ ...current, [key]: event.target.checked }))} />{label}</label>)}</div>
+        <p className="mt-2 text-xs leading-5 text-slate-500">Calculated per attribute across all displayed lines, equally weighted. Highlighting a line does not change the summary. Sample standard deviation uses n ? 1 and requires two values. Missing values are excluded. The band shows spread, not a confidence interval; its drawing is clipped to 0?100%.</p>
+      </fieldset>
+      <p className="text-xs text-slate-500">Runs with the same persona and model share a color. Different personas or models use different colors.</p>
       <div className="flex flex-wrap gap-2" role="group" aria-label={comparisonMode === "runs" ? "Highlight a run" : "Highlight a persona"}>
-        {chartPersonas.map((p) => <button key={p.id} type="button" aria-pressed={highlightedId === p.id} onClick={() => setHighlightedId(highlightedId === p.id ? "" : p.id)} className={`flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition ${highlightedId === p.id ? "border-slate-800 bg-slate-900 text-white" : "border-slate-300 bg-white text-slate-800 hover:bg-slate-100"}`}><span className="h-2.5 w-2.5 rounded-full ring-1 ring-black/20" style={{ background: colors[p.id]?.stroke }} />{p.name}{comparisonMode === "runs" || personaRunView === "run" ? ` · ${p.description}` : ""}</button>)}
+        {chartPersonas.map((p) => <button key={p.id} type="button" aria-pressed={highlightedId === p.id} onClick={() => setHighlightedId(highlightedId === p.id ? "" : p.id)} className={`flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition ${highlightedId === p.id ? "border-slate-800 bg-slate-900 text-white" : "border-slate-300 bg-white text-slate-800 hover:bg-slate-100"}`}><span className="h-2.5 w-2.5 rounded-full ring-1 ring-black/20" style={{ background: colors[p.id]?.stroke }} />{p.name}{comparisonMode === "runs" || (comparisonMode === "personas" && personaRunView !== "combined") ? ` · ${p.description}` : ""}</button>)}
       </div>
       {attributes.length && chartPersonas.length ? <div className="overflow-x-auto rounded-xl border border-slate-300 bg-white p-3" tabIndex={0} role="region" aria-label="Parallel coordinates plot, scroll horizontally to see all attributes">
         <svg viewBox={`0 0 ${width} ${height}`} style={{ minWidth: width, height }} className="w-full" role="img" aria-label="Parallel coordinate chart of attribute importance by persona">
+          {summaryLayers.sd && statistics.map((stat, i) => {
+            if (stat.sd === null) return null;
+            const lo = chartY(Math.max(0, stat.mean - stat.sd)), hi = chartY(Math.min(1, stat.mean + stat.sd));
+            const next = statistics[i + 1];
+            return <g key={stat.id}>
+              {next?.sd != null && <polygon fill="#64748b" fillOpacity="0.16" points={`${x(i)},${hi} ${x(i+1)},${chartY(Math.min(1,next.mean+next.sd))} ${x(i+1)},${chartY(Math.max(0,next.mean-next.sd))} ${x(i)},${lo}`} />}
+              <line x1={x(i)} x2={x(i)} y1={lo} y2={hi} stroke="#64748b" strokeWidth="8" strokeOpacity="0.3"><title>{stat.name}: SD {(stat.sd * 100).toFixed(2)} percentage points; n={stat.n}</title></line>
+            </g>;
+          })}
           {attributes.map((a, index) => <g key={a.id}>
             <line x1={x(index)} x2={x(index)} y1={plotTop} y2={plotBottom} stroke="#64748b" strokeWidth="1.5" />
             {chartTicks.map((value) => <g key={value}><line x1={x(index) - 5} x2={x(index) + 5} y1={chartY(value)} y2={chartY(value)} stroke="#475569" strokeWidth="1.5" /><text x={x(index) - 10} y={chartY(value) + 4} textAnchor="end" fontSize="11" fontWeight="600" fill="#334155">{percent(value)}</text></g>)}
@@ -314,15 +345,20 @@ function ParallelCoordinates({ personas, personasByModel = {}, surveyId, runs = 
             const emphasized = !highlightedId || highlightedId === p.id;
             return <g key={p.id} opacity={emphasized ? 1 : 0.12}>
               <path d={points.map((point, i) => point ? `${i === 0 || !points[i - 1] ? "M" : "L"}${point.x},${point.y}` : "").join(" ")} fill="none" stroke={colors[p.id].stroke} strokeWidth={highlightedId === p.id ? 5 : 3.5} strokeLinecap="round" strokeLinejoin="round" strokeDasharray={index % 2 ? "9 5" : undefined} vectorEffect="non-scaling-stroke" />
-              {points.filter(Boolean).map((point) => <circle key={point.attribute.id} cx={point.x} cy={point.y} r={highlightedId === p.id ? 7 : 5.5} fill={colors[p.id].stroke} stroke="white" strokeWidth="2.5"><title>{p.name}: {point.attribute.name} {percent(point.attribute.importance)}</title></circle>)}
+              {points.filter(Boolean).map((point) => <circle key={point.attribute.id} cx={point.x} cy={point.y} r={highlightedId === p.id ? 7 : 5.5} fill={colors[p.id].stroke} stroke="white" strokeWidth="2.5"><title>{p.name}{p.description ? ` / ${p.description}` : ""}: {point.attribute.name} {percent(point.attribute.importance)}</title></circle>)}
             </g>;
           })}
+          {["mean", "median"].filter((key) => summaryLayers[key]).map((key) => <g key={key}>
+            <path d={statistics.map((stat, i) => stat[key] === null ? "" : `${i === 0 || statistics[i-1][key] === null ? "M" : "L"}${x(i)},${chartY(stat[key])}`).join(" ")} fill="none" stroke={key === "mean" ? "#0f172a" : "#7e22ce"} strokeWidth="3" strokeDasharray={key === "median" ? "5 4" : undefined} />
+            {statistics.filter((stat) => stat[key] !== null).map((stat) => <circle key={stat.id} cx={x(statistics.indexOf(stat))} cy={chartY(stat[key])} r="4" fill={key === "mean" ? "#0f172a" : "#7e22ce"} stroke="white"><title>{key}: {stat.name} {percent(stat[key])}; n={stat.n}</title></circle>)}
+          </g>)}
         </svg>
-      </div> : comparisonMode !== "runs" ? <p className="rounded-xl border border-dashed border-slate-300 p-5 text-sm text-slate-600">Select at least one attribute to display the comparison.</p> : null}
+      </div> : chartPersonas.length > 0 && !attributes.length ? <p className="rounded-xl border border-dashed border-slate-300 p-5 text-sm text-slate-600">Select at least one attribute to display the comparison.</p> : null}
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{chartPersonas.map((profile) => {
         const ranked = attributes.map((attribute) => ({ name: attribute.name, importance: profile.attributes.find((item) => item.id === attribute.id)?.importance ?? 0 })).sort((a, b) => b.importance - a.importance);
         return <div key={profile.id} className="rounded-lg border border-slate-200 bg-white p-3 text-xs"><p className="font-semibold text-slate-900">{profile.name}{profile.description ? ` · ${profile.description}` : ""}</p><p className="mt-1 text-slate-600"><span className="font-medium text-emerald-800">Most important:</span> {ranked[0]?.name || "—"} {ranked[0] ? `(${percent(ranked[0].importance)})` : ""}</p><p className="mt-1 text-slate-600"><span className="font-medium text-rose-800">Least important:</span> {ranked.at(-1)?.name || "—"} {ranked.length ? `(${percent(ranked.at(-1).importance)})` : ""}</p></div>;
       })}</div>
+      <div className="overflow-x-auto"><table className="w-full text-left text-sm"><caption className="pb-2 text-left font-semibold text-slate-800">Summary of displayed lines</caption><thead><tr>{["Attribute", "n", "Mean", "Median", "SD (percentage points)"].map((label) => <th key={label} scope="col" className="p-2">{label}</th>)}</tr></thead><tbody>{statistics.map((stat) => <tr key={stat.id} className="border-t border-slate-100"><th scope="row" className="p-2 font-medium">{stat.name}</th><td className="p-2">{stat.n}</td><td className="p-2">{stat.mean === null ? "N/A" : percent(stat.mean)}</td><td className="p-2">{stat.median === null ? "N/A" : percent(stat.median)}</td><td className="p-2">{stat.sd === null ? "N/A" : (stat.sd * 100).toFixed(2)}</td></tr>)}</tbody></table></div>
       <details className="text-sm text-slate-600"><summary className="cursor-pointer font-medium">View exact values</summary><div className="mt-3 overflow-x-auto"><table className="w-full text-left text-xs"><caption className="sr-only">Attribute importance by persona or run</caption><thead><tr><th className="p-2">Attribute</th>{chartPersonas.map((p) => <th key={p.id} className="p-2">{p.name}{p.description ? ` · ${p.description}` : ""}</th>)}</tr></thead><tbody>{attributes.map((a) => <tr key={a.id}><th className="p-2">{a.name}</th>{chartPersonas.map((p) => { const entry = p.attributes.find((item) => item.id === a.id); return <td key={p.id} className="p-2">{entry ? percent(entry.importance) : "Not available"}</td>; })}</tr>)}</tbody></table></div></details>
       </>}
     </div>

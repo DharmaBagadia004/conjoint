@@ -52,6 +52,7 @@ function toDashboardPersona(id, name, description, survey, analysis) {
     respondents: analysis.respondents,
     tasksAnalyzed: analysis.tasks_analyzed,
     configurations: analysis.configurations,
+    observedConfigurations: analysis.observed_configurations,
     attributes: survey.attributes.map((attribute) => ({
       id: String(attribute.id),
       name: attribute.name,

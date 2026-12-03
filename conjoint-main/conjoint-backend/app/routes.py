@@ -1356,6 +1356,7 @@ def estimate_conjoint_survey(survey_id):
     if not choices:
         return jsonify({"error": "No responses available for analysis"}), 400
 
+    observed_configurations = {}
     level_stats = defaultdict(lambda: {"wins": 0, "appearances": 0})
     task_choice_stats = defaultdict(lambda: {"A": 0, "B": 0, "total": 0})
 
@@ -1370,7 +1371,11 @@ def estimate_conjoint_survey(survey_id):
         if choice.chosen_option in ("A", "B"):
             task_choice_stats[choice.task_number][choice.chosen_option] += 1
 
-        for option in (choice.option_a, choice.option_b):
+        for label, option in (("A", choice.option_a), ("B", choice.option_b)):
+            signature = json.dumps(option, sort_keys=True, separators=(",", ":"))
+            stats = observed_configurations.setdefault(signature, {"levels": option, "shown": 0, "chosen": 0})
+            stats["shown"] += 1
+            stats["chosen"] += int(label == choice.chosen_option)
             for attr_name, level_value in option.items():
                 level_stats[(attr_name, level_value)]["appearances"] += 1
 
@@ -1470,6 +1475,7 @@ def estimate_conjoint_survey(survey_id):
         "respondents": respondent_query.count(),
         "tasks_analyzed": len(choices),
         "configurations": _configuration_extremes(survey, attributes, utilities),
+        "observed_configurations": list(observed_configurations.values()),
         "importance": importance,
         "utilities": utilities,
         "level_choice_rate": level_choice_rate,

@@ -1,3 +1,5 @@
+import { getPersonaColor } from "./personaColor";
+
 // Keep each saved run independent; never replace a missing run with pooled results.
 export function selectPersonaRuns(runs, personas, modelId, view, selectedRunIds = []) {
   if (view === "combined") return [];
@@ -11,14 +13,6 @@ export function selectPersonaRuns(runs, personas, modelId, view, selectedRunIds 
   });
 }
 
-const runPalette = ["#1d4ed8", "#ea580c", "#059669", "#7c3aed", "#e11d48", "#0891b2", "#a16207", "#be185d", "#4d7c0f", "#475569"];
-const colorGroupKey = (profile) => JSON.stringify([String(profile.sourcePersonaId ?? profile.id), String(profile.modelId ?? "")]);
-
-export function getRunColorMap(profiles, allGroups = profiles) {
-  // Use the whole survey's groups so filtering or reordering runs keeps colors stable.
-  const keys = [...new Set([...allGroups, ...profiles].map(colorGroupKey))].sort();
-  const groupColors = new Map(keys.map((key, index) => [key,
-    runPalette[index] ?? `hsl(${((index - runPalette.length) * 137.508 + 25) % 360} 65% 38%)`,
-  ]));
-  return Object.fromEntries(profiles.map((profile) => [profile.id, { stroke: groupColors.get(colorGroupKey(profile)) }]));
+export function getRunColorMap(profiles) {
+  return Object.fromEntries(profiles.map((profile) => [profile.id, { stroke: getPersonaColor(profile.sourcePersonaId ?? profile.id) }]));
 }

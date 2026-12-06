@@ -37,7 +37,7 @@ function getDefaultPersonaSelection(dataset, mode) {
   }
 
   if (mode === "comparison") {
-    return dataset.personas.slice(0, 2).map((persona) => persona.id);
+    return dataset.personas.slice(0, 3).map((persona) => persona.id);
   }
 
   return [dataset.personas[0].id];
@@ -128,7 +128,7 @@ function ConjointDashboard() {
   const [runResult, setRunResult] = useState(null);
   const [selectedDatasetId, setSelectedDatasetId] = useState("");
   const selectedDatasetIdRef = useRef("");
-  const [mode, setMode] = useState("single");
+  const [mode, setMode] = useState("comparison");
   const [chartView, setChartView] = useState("chart");
   const [selectedPersonaIds, setSelectedPersonaIds] = useState(
     []
@@ -144,7 +144,7 @@ function ConjointDashboard() {
   const [searchValue, setSearchValue] = useState("");
   const [utilityFilter, setUtilityFilter] = useState("all");
   const [selectionWarning, setSelectionWarning] = useState("");
-  const [activeSectionId, setActiveSectionId] = useState("highlights");
+  const [activeSectionId, setActiveSectionId] = useState("parallel");
   const [isRunningPersonaTests, setIsRunningPersonaTests] = useState(false);
   const [personaTestMessage, setPersonaTestMessage] = useState("");
 
@@ -167,8 +167,10 @@ function ConjointDashboard() {
         setDatasets(loadedDatasets);
         const requestedDataset = loadedDatasets.find((dataset) => String(dataset.surveyId) === requestedSurveyId);
         const initialDataset = requestedDataset || loadedDatasets[0];
+        const initialMode = initialDataset?.personas.length >= 2 ? "comparison" : "single";
         setSelectedDatasetId(initialDataset?.id || "");
-        setSelectedPersonaIds(getDefaultPersonaSelection(initialDataset, "single"));
+        setMode(initialMode);
+        setSelectedPersonaIds(getDefaultPersonaSelection(initialDataset, initialMode));
       } catch (error) {
         console.error(error);
         if (isMounted) setLoadError("Unable to load surveys from the backend. Check that the backend server is running.");
@@ -401,7 +403,7 @@ function ConjointDashboard() {
   );
 
   const mainPanel = (
-    <div className="space-y-5">
+    <div className={activeSectionId === "parallel" ? "analysis-parallel-main" : "space-y-5"}>
       {isLoading ? <EmptyState title="Loading surveys" message="Loading created surveys and their response analysis." /> : null}
       {!isLoading && loadError ? <EmptyState title="Unable to load dashboard" message={loadError} /> : null}
       {!isLoading && !loadError && !selectedDataset ? (
@@ -582,11 +584,12 @@ function ConjointDashboard() {
   );
 
   return (
-    <div className="analysis-dashboard mx-auto max-w-[1600px]">
+    <div className={`analysis-dashboard mx-auto ${activeSectionId === "parallel" ? "analysis-dashboard-workspace" : "max-w-[1600px]"}`}>
       <DashboardLayout
         datasetPanel={datasetPanel}
         personaPanel={personaPanel}
         mainPanel={mainPanel}
+        visualizationMode={activeSectionId === "parallel"}
       />
     </div>
   );

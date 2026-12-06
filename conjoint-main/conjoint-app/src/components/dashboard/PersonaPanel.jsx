@@ -1,5 +1,5 @@
 import ViewModeToggle from "./ViewModeToggle";
-import { getPersonaColorMap } from "./dashboardUtils";
+import { getPersonaColor } from "./personaColor";
 
 function PersonaPanel({
   personas,
@@ -11,10 +11,6 @@ function PersonaPanel({
   warning
 }) {
   const selectedSet = new Set(selectedPersonaIds);
-  const colorMap = getPersonaColorMap(
-    personas.filter((persona) => selectedSet.has(persona.id))
-  );
-
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
       <div className="mb-2 flex items-start justify-between gap-2">
@@ -45,7 +41,7 @@ function PersonaPanel({
         ) : null}
         {personas.map((persona) => {
           const selected = selectedSet.has(persona.id);
-          const chip = colorMap[persona.id];
+          const color = getPersonaColor(persona.sourcePersonaId ?? persona.id);
 
           return (
             <button
@@ -71,8 +67,9 @@ function PersonaPanel({
 
                 <span
                   className={`inline-flex items-center rounded-full border px-1.5 py-0.5 text-xs font-semibold uppercase tracking-[0.1em] ${
-                    selected && chip ? chip.soft : "border-slate-200 bg-slate-100 text-slate-500"
+                    selected ? "bg-white/80" : "border-slate-200 bg-slate-100 text-slate-500"
                   }`}
+                  style={selected ? { borderColor: color, backgroundColor: `${color}14` } : undefined}
                 >
                   {mode === "comparison"
                     ? selected

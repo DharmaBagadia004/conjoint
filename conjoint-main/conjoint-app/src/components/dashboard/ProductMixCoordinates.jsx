@@ -2,9 +2,11 @@ import { useMemo, useState } from "react";
 import { getPersonaColor } from "./personaColor";
 const normalize = (value) => String(value ?? "");
 
-export default function ProductMixCoordinates({ profiles, attributes, positiveLabel, negativeLabel, summary = "" }) {
-  const [showPositive, setShowPositive] = useState(true);
-  const [showNegative, setShowNegative] = useState(true);
+export default function ProductMixCoordinates({ profiles, attributes, positiveLabel, negativeLabel, summary = "", compact = false, includeChosen = false }) {
+  const [showPositive, setShowPositive] = useState(!includeChosen);
+  const [showNegative, setShowNegative] = useState(!includeChosen);
+  const [showChosen, setShowChosen] = useState(true);
+  const [visibleLimit, setVisibleLimit] = useState(300);
   const [perPersona, setPerPersona] = useState(false);
   const [contrast, setContrast] = useState(false);
   const [activePersonaId, setActivePersonaId] = useState("");
@@ -23,26 +25,30 @@ export default function ProductMixCoordinates({ profiles, attributes, positiveLa
   const isolationId = hasProfile(isolated) ? isolated : "";
   const contrastProfile = profiles.find((profile) => profile.id === activeId);
   const rows = personaEntries.flatMap(({ profile, color }) => [
+    ...(includeChosen && showChosen && (!isolationId || isolationId === profile.id) && (layerOverrides[profile.id]?.chosen ?? true)
+      ? (profile.chosenConfigurations || []).map((configuration, index) => ({ ...configuration, key: `${profile.id}-chosen-${index}`, profile, color, type: "Chosen configuration", dashed: false })) : []),
     ...(showPositive && (isolationId ? isolationId === profile.id : layerOverrides[profile.id]?.positive ?? true) && profile.positive ? [{ ...profile.positive, key: `${profile.id}-positive`, profile, color, type: positiveLabel, dashed: false }] : []),
     ...(showNegative && (isolationId ? isolationId === profile.id : layerOverrides[profile.id]?.negative ?? true) && profile.negative ? [{ ...profile.negative, key: `${profile.id}-negative`, profile, color, type: negativeLabel, dashed: true }] : []),
   ]);
   const matchingRows = rows.filter((row) => !query || `${row.profile.name} ${Object.entries(row.levels || {}).flat().join(" ")}`.toLowerCase().includes(query.toLowerCase()));
-  const visibleRows = matchingRows.slice(0, 300);
+  const visibleRows = matchingRows.slice(0, visibleLimit);
   const names = attributes.map((attribute) => attribute.name);
   const domains = attributes.map((attribute) => {
     const candidates = attribute.rankedLevels?.map((level) => level.name) || attribute.levels?.map((level) => level.name ?? level.value) || [];
-    const historicalLevels = profiles.flatMap((profile) => [profile.positive?.levels?.[attribute.name], profile.negative?.levels?.[attribute.name]].filter((level) => level !== undefined));
+    const historicalLevels = profiles.flatMap((profile) => [profile.positive?.levels?.[attribute.name], profile.negative?.levels?.[attribute.name], ...(profile.chosenConfigurations || []).map((row) => row.levels?.[attribute.name])].filter((level) => level !== undefined));
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
     return [...new Set([...candidates, ...historicalLevels].map(normalize))].sort(collator.compare);
   });
-  const width = Math.max(700, Math.min(1400, names.length * 145));
+  const width = compact ? Math.max(280, 122 + Math.max(0, names.length - 1) * 120) : Math.max(700, Math.min(1400, names.length * 145));
   const height = 390;
   const top = 34, bottom = 303, left = 92, right = width - 30;
   const x = (index) => names.length <= 1 ? width / 2 : left + index * (right - left) / (names.length - 1);
   const y = (index, value) => domains[index].length <= 1 ? (top + bottom) / 2 : top + domains[index].indexOf(normalize(value)) * (bottom - top) / (domains[index].length - 1);
   const resetView = () => {
-    setShowPositive(true);
-    setShowNegative(true);
+    setShowPositive(!includeChosen);
+    setShowNegative(!includeChosen);
+    setShowChosen(true);
+    setVisibleLimit(300);
     setPerPersona(false);
     setContrast(false);
     setIsolated("");
@@ -65,6 +71,7 @@ export default function ProductMixCoordinates({ profiles, attributes, positiveLa
   return <div className="analysis-mix-workspace">
     <div className="analysis-mix-toolbar">
       <div className="analysis-mix-title"><strong>PRODUCT MIX</strong><span>{profiles.length} personas · {visibleRows.length} profiles{summary ? ` · ${summary}` : ""}</span></div>
+      {includeChosen && <label className="analysis-layer"><input type="checkbox" checked={showChosen} onChange={(event) => setShowChosen(event.target.checked)} /><span className="mix-line-swatch" />Individual run choices</label>}
       <label className="analysis-layer"><input type="checkbox" checked={showPositive} onChange={(event) => setShowPositive(event.target.checked)} /><span className="mix-line-swatch" />{positiveLabel}</label>
       <label className="analysis-layer"><input type="checkbox" checked={showNegative} onChange={(event) => setShowNegative(event.target.checked)} /><span className="mix-line-swatch dashed" />{negativeLabel}</label>
       <button type="button" className="analysis-compact-button" aria-expanded={perPersona} aria-controls={perPersona ? "analysis-persona-layers" : undefined} onClick={() => setPerPersona((value) => !value)}>Persona layers</button>
@@ -77,18 +84,20 @@ export default function ProductMixCoordinates({ profiles, attributes, positiveLa
 
     {perPersona && <div id="analysis-persona-layers" className="analysis-persona-layers">{personaEntries.map(({ profile, color }) => <div className="analysis-persona-layer-row" key={profile.id} onMouseEnter={() => setActivePersonaId(profile.id)} onMouseLeave={() => setActivePersonaId("")}>
       <button type="button" className="analysis-persona-name" onClick={() => setPinnedPersonaId(pinnedPersonaId === profile.id ? "" : profile.id)} onDoubleClick={() => setIsolated(isolated === profile.id ? "" : profile.id)}><span className="persona-dot" style={{ backgroundColor: color }} />{profile.name}<span className="text-slate-400">{isolated === profile.id ? "· isolated" : "· click to highlight, double-click to isolate"}</span></button>
+      {includeChosen && <label><input type="checkbox" checked={layerOverrides[profile.id]?.chosen ?? true} onChange={(event) => setLayerOverrides((current) => ({ ...current, [profile.id]: { ...current[profile.id], chosen: event.target.checked } }))} /> Individual run choices</label>}
       <label><input type="checkbox" checked={layerOverrides[profile.id]?.positive ?? true} onChange={(event) => setLayerOverrides((current) => ({ ...current, [profile.id]: { ...current[profile.id], positive: event.target.checked } }))} /> {positiveLabel}</label>
       <label><input type="checkbox" checked={layerOverrides[profile.id]?.negative ?? true} onChange={(event) => setLayerOverrides((current) => ({ ...current, [profile.id]: { ...current[profile.id], negative: event.target.checked } }))} /> {negativeLabel}</label>
     </div>)}</div>}
 
     <div className="analysis-mix-legend" aria-label="Chart legend">
       {personaEntries.map(({ profile, color }) => <button key={profile.id} type="button" aria-pressed={pinnedPersonaId === profile.id} onMouseEnter={() => setActivePersonaId(profile.id)} onMouseLeave={() => setActivePersonaId("")} onClick={() => setPinnedPersonaId(pinnedPersonaId === profile.id ? "" : profile.id)}><span className="persona-dot" style={{ backgroundColor: color }} />{profile.name}</button>)}
+      {includeChosen && <span className="analysis-line-key"><i />Chosen configurations per result</span>}
       <span className="analysis-line-key"><i />{positiveLabel}</span><span className="analysis-line-key"><i className="dashed" />{negativeLabel}</span>
       <span className="analysis-mix-hint">Hover to highlight; click a persona to pin it.</span>
     </div>
 
-    {visibleRows.length ? <div className="analysis-mix-chart" tabIndex={0} role="region" aria-label="Parallel coordinates product mix chart">
-      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${positiveLabel} and ${negativeLabel} product configurations by persona`}>
+    {visibleRows.length ? <div className="analysis-mix-chart" style={compact ? { overflowX: "auto" } : undefined} tabIndex={0} role="region" aria-label="Parallel coordinates product mix chart">
+      <svg viewBox={`0 0 ${width} ${height}`} style={compact ? { width, minWidth: width, height, maxWidth: "none", maxHeight: "none" } : undefined} role="img" aria-label={`${positiveLabel} and ${negativeLabel} product configurations by persona`}>
         {names.map((name, index) => <g key={`${name}-${index}`}>
           <line x1={x(index)} x2={x(index)} y1={top} y2={bottom} stroke="#cbd5e1" />
           {domains[index].map((level) => <text key={level} x={x(index) - 8} y={y(index, level) + 3} textAnchor="end" fontSize="10" fill="#475569"><title>{name}: {level}</title>{level.length > 22 ? `${level.slice(0, 19)}…` : level}</text>)}
@@ -106,7 +115,10 @@ export default function ProductMixCoordinates({ profiles, attributes, positiveLa
         })}
       </svg>
     </div> : <p className="rounded-lg border border-dashed border-slate-300 p-3 text-sm text-slate-600">No profiles match. Turn a layer back on, reset the view, or change the filter.</p>}
-    <div className="analysis-mix-footer"><span>Categories are evenly spaced; spacing does not imply preference. Least chosen is selected from configurations that were shown.{matchingRows.length > visibleRows.length ? ` Showing 300 of ${matchingRows.length} matching lines.` : ""}</span>{isolationId && <button type="button" onClick={() => setIsolated("")}>Show all personas</button>}</div>
+    <div className="analysis-mix-footer"><span>Categories are evenly spaced; spacing does not imply preference. Least chosen is selected from configurations that were shown.{matchingRows.length > visibleRows.length ? ` Showing ${visibleRows.length} of ${matchingRows.length} matching lines.` : ""}</span>{isolationId && <button type="button" onClick={() => setIsolated("")}>Show all personas</button>}</div>
+
+    {matchingRows.length > visibleRows.length && <button type="button" className="analysis-compact-button" onClick={() => setVisibleLimit((limit) => limit + 300)}>Show more configurations ({matchingRows.length - visibleRows.length} remaining)</button>}
+    {includeChosen && <p className="text-xs text-slate-500">Each line is a chosen product configuration within a selected result. Repeated identical choices within that result share a line; counts are shown in tooltips and Details. Runs remain separate, even when their lines overlap.</p>}
 
     {contrast && contrastProfile && <div className="analysis-contrast-table"><strong>{contrastProfile.name} · {positiveLabel} vs {negativeLabel}</strong>
       {contrastProfile.positive?.stat && <p>{positiveLabel}: {contrastProfile.positive.stat}{contrastProfile.negative?.stat ? ` · ${negativeLabel}: ${contrastProfile.negative.stat}` : ""}{Number.isFinite(contrastProfile.positive.choiceRate) && Number.isFinite(contrastProfile.negative?.choiceRate) ? ` · choice-rate difference: ${(contrastProfile.positive.choiceRate - contrastProfile.negative.choiceRate).toFixed(1)} percentage points` : ""}</p>}

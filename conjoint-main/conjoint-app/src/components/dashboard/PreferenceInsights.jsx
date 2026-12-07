@@ -88,6 +88,7 @@ function rankItemsAscending(attributes) {
 function ParallelCoordinates({ personas, personasByModel = {}, surveyId, runs = [], personaDefinitions = [], modelOptions = [], initialModelId = "" }) {
   const [highlightedId, setHighlightedId] = useState("");
   const [featureView, setFeatureView] = useState("observed");
+  const [importanceDisplay, setImportanceDisplay] = useState("percentage");
   const [summaryLayers, setSummaryLayers] = useState({ mean: false, median: false, sd: false });
   const [chartScalePercent, setChartScalePercent] = useState(45);
   const [selectedAttributeIds, setSelectedAttributeIds] = useState(null);
@@ -135,7 +136,7 @@ function ParallelCoordinates({ personas, personasByModel = {}, surveyId, runs = 
   }, [runPickerOpen]);
   const visibleAttributeIds = selectedAttributeIds ?? allAttributes.map((attribute) => attribute.id);
   const attributes = allAttributes.filter((attribute) => visibleAttributeIds.includes(attribute.id));
-  const width = Math.max(680, attributes.length * 180);
+  const width = Math.max(280, 152 + Math.max(0, attributes.length - 1) * 120);
   const height = 420;
   const plotTop = 48;
   const plotBottom = height - 92;
@@ -307,7 +308,28 @@ function ParallelCoordinates({ personas, personasByModel = {}, surveyId, runs = 
       {comparisonMode === "runs" && !runProfilesLoading && runProfiles.length === 1 && <p className="text-sm text-slate-600">Only one run is available. Save another run to compare changes.</p>}
       {comparisonMode === "runs" && runProfilesLoading ? <p role="status" className="text-sm text-slate-500">Loading saved runs…</p> : null}
       {comparisonMode === "runs" && !runProfilesLoading && runProfiles.length === 0 && failedRunIds.length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 p-4 text-sm text-slate-600">No saved runs found for this persona and model. Run the persona with this model first.</p> : null}
-      {featureView === "observed" ? <ObservedConfigurations profiles={chartPersonas} attributes={attributes} /> : featureView !== "importance" ? <>
+      {featureView === "importance" && <fieldset className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+        <legend className="px-1 text-sm font-semibold text-slate-800">Feature importance display</legend>
+        <label className="mb-3 block max-w-sm text-xs font-semibold text-slate-700">Results for both displays
+          <select aria-label="Results for feature importance" value={comparisonMode === "personas" ? personaRunView : "scope"} onChange={(event) => {
+            setComparisonMode("personas"); setPersonaRunView(event.target.value); setHighlightedId("");
+          }} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+            {comparisonMode !== "personas" && <option value="scope" disabled>Current comparison selection</option>}
+            <option value="combined">Combined runs per persona</option><option value="all">All individual runs</option><option value="latest">Latest run per persona</option><option value="run">Choose individual runs</option>
+          </select>
+        </label>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Feature importance display">
+          {[["percentage", "Percentage (attribute importance)"], ["levels", "Level chosen"]].map(([value, label]) => <button
+            key={value} type="button" aria-pressed={importanceDisplay === value} onClick={() => {
+              setImportanceDisplay(value);
+              if (value === "levels" && comparisonMode === "personas" && personaRunView === "combined") setPersonaRunView("all");
+            }}
+            className={`rounded-lg border px-3 py-2 text-sm font-medium ${importanceDisplay === value ? "border-indigo-600 bg-indigo-50 text-indigo-800" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"}`}
+          >{label}</button>)}
+        </div>
+        <p className="mt-2 text-xs text-slate-500">{importanceDisplay === "percentage" ? "Compare attribute importance percentages for the selected results." : "Compare chosen product configurations from each selected run. Most and least chosen remain available as optional layers."}</p>
+      </fieldset>}
+      {featureView === "importance" && importanceDisplay === "levels" ? <ObservedConfigurations profiles={chartPersonas} attributes={attributes} compact includeChosen showStatistics summaryLayers={summaryLayers} onSummaryLayersChange={setSummaryLayers} /> : featureView === "observed" ? <ObservedConfigurations profiles={chartPersonas} attributes={attributes} /> : featureView !== "importance" ? <>
         {!chartPersonas.length && <p className="text-sm text-slate-500">Select available results above to view configurations.</p>}
         <ProductMixCoordinates
           positiveLabel="Best estimated"
@@ -335,7 +357,7 @@ function ParallelCoordinates({ personas, personasByModel = {}, surveyId, runs = 
         {chartPersonas.length > renderedChartPersonas.length && <span className="text-xs text-slate-500">Showing 150 of {chartPersonas.length} run lines; summary statistics include all loaded runs.</span>}
       </div>
       {attributes.length && chartPersonas.length ? <div className="overflow-x-auto rounded-xl border border-slate-300 bg-white p-3" tabIndex={0} role="region" aria-label="Parallel coordinates plot, scroll horizontally to see all attributes">
-        <svg viewBox={`0 0 ${width} ${height}`} style={{ minWidth: width, height }} className="w-full" role="img" aria-label="Parallel coordinate chart of attribute importance by persona">
+        <svg viewBox={`0 0 ${width} ${height}`} style={{ width, minWidth: width, height, maxWidth: "none" }} role="img" aria-label="Parallel coordinate chart of attribute importance by persona">
           {summaryLayers.sd && statistics.map((stat, i) => {
             if (stat.sd === null) return null;
             const lo = chartY(Math.max(0, stat.mean - stat.sd)), hi = chartY(Math.min(1, stat.mean + stat.sd));
@@ -370,6 +392,10 @@ function ParallelCoordinates({ personas, personasByModel = {}, surveyId, runs = 
       })}</div>
       <div className="overflow-x-auto"><table className="w-full text-left text-sm"><caption className="pb-2 text-left font-semibold text-slate-800">Summary of displayed lines</caption><thead><tr>{["Attribute", "n", "Mean", "Median", "SD (percentage points)"].map((label) => <th key={label} scope="col" className="p-2">{label}</th>)}</tr></thead><tbody>{statistics.map((stat) => <tr key={stat.id} className="border-t border-slate-100"><th scope="row" className="p-2 font-medium">{stat.name}</th><td className="p-2">{stat.n}</td><td className="p-2">{stat.mean === null ? "N/A" : percent(stat.mean)}</td><td className="p-2">{stat.median === null ? "N/A" : percent(stat.median)}</td><td className="p-2">{stat.sd === null ? "N/A" : (stat.sd * 100).toFixed(2)}</td></tr>)}</tbody></table></div>
       <details className="text-sm text-slate-600"><summary className="cursor-pointer font-medium">View exact values</summary><div className="mt-3 overflow-x-auto"><table className="w-full text-left text-xs"><caption className="sr-only">Attribute importance by persona or run</caption><thead><tr><th className="p-2">Attribute</th>{chartPersonas.map((p) => <th key={p.id} className="p-2">{p.name}{p.description ? ` · ${p.description}` : ""}</th>)}</tr></thead><tbody>{attributes.map((a) => <tr key={a.id}><th className="p-2">{a.name}</th>{chartPersonas.map((p) => { const entry = p.attributes.find((item) => item.id === a.id); return <td key={p.id} className="p-2">{entry ? percent(entry.importance) : "Not available"}</td>; })}</tr>)}</tbody></table></div></details>
+      <section className="space-y-3 rounded-xl border border-slate-200 p-3">
+        <h3 className="text-sm font-semibold text-slate-900">Product mix for the selected results</h3>
+        <ObservedConfigurations profiles={chartPersonas} attributes={attributes} compact includeChosen showStatistics summaryLayers={summaryLayers} onSummaryLayersChange={setSummaryLayers} />
+      </section>
       </>}
     </div>
   );
